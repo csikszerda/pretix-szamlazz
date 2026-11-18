@@ -11,16 +11,17 @@ except ImportError:
 class PluginApp(PluginConfig):
     default = True
     name = "pretix_szamlazz"
-    verbose_name = "Pretix Szamlazz.hu Plugin"
+    verbose_name = "Számlázz.hu"
 
     class PretixPluginMeta:
-        name = gettext_lazy("Pretix Szamlazz.hu Plugin")
+        name = gettext_lazy("Számlázz.hu invoices")
         author = "Patrick Chilton"
-        description = gettext_lazy("Szamlazz.hu integration for Pretix")
+        description = gettext_lazy("Issues invoices and storno invoices on szamlazz.hu for paid, cancelled and "
+                                   "changed orders, and shows them on the order page.")
         visible = True
         version = __version__
-        category = "PAYMENT"
-        compatibility = "pretix>=2.7.0"
+        category = "INTEGRATION"
+        compatibility = "pretix>=2026.4.0"
 
     def ready(self):
         from . import signals  # NOQA

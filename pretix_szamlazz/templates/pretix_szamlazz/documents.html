@@ -1,0 +1,97 @@
+{% extends "pretixcontrol/event/base.html" %}
+{% load i18n %}
+{% block title %}Számlázz.hu{% endblock %}
+{% block content %}
+    <h1>Számlázz.hu</h1>
+    <p>
+        {% blocktrans trimmed %}
+            Invoices and storno invoices issued on szamlazz.hu for this event's orders. Paid orders are invoiced
+            automatically; cancelled or changed orders get a storno invoice and, if needed, a new invoice.
+        {% endblocktrans %}
+    </p>
+    {% if waiting %}
+        <div class="alert alert-info">
+            {% blocktrans count n=waiting %}{{ n }} order is waiting for its invoices to be updated.{% plural %}{{ n }} orders are waiting for their invoices to be updated.{% endblocktrans %}
+        </div>
+    {% endif %}
+    {% if missing %}
+        <div class="alert alert-warning">
+            <p>
+                {% blocktrans trimmed count n=missing|length %}
+                    {{ n }} paid order has no szamlazz.hu invoice on record:
+                {% plural %}
+                    {{ n }} paid orders have no szamlazz.hu invoice on record:
+                {% endblocktrans %}
+            </p>
+            <p>
+                {% for code in missing %}
+                    <a href="{% url "control:event.order" organizer=request.organizer.slug event=request.event.slug code=code %}">{{ code }}</a>{% if not forloop.last %}, {% endif %}
+                {% endfor %}
+            </p>
+            <p class="small">
+                {% blocktrans trimmed %}
+                    For orders from before invoices were recorded here, open the order and use the button in the
+                    Számlázz.hu box: it links the invoice if szamlazz.hu has one and issues one otherwise.
+                {% endblocktrans %}
+            </p>
+        </div>
+    {% endif %}
+    <ul class="nav nav-pills">
+        <li {% if not state %}class="active"{% endif %}><a href="?">{% trans "All" %}</a></li>
+        {% for key, label, n in states %}
+            <li {% if state == key %}class="active"{% endif %}><a href="?state={{ key }}">{{ label }} <span class="badge">{{ n }}</span></a></li>
+        {% endfor %}
+    </ul>
+    <div class="table-responsive">
+        <table class="table table-condensed table-hover">
+            <thead>
+            <tr>
+                <th>{% trans "Order" %}</th>
+                <th>{% trans "Document" %}</th>
+                <th>{% trans "Number" %}</th>
+                <th>{% trans "Status" %}</th>
+                <th class="text-right">{% trans "Amount" %}</th>
+                <th>{% trans "Email" %}</th>
+                <th>{% trans "Issued" %}</th>
+                <th></th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for doc in docs %}
+                <tr>
+                    <td><a href="{% url "control:event.order" organizer=request.organizer.slug event=request.event.slug code=doc.order.code %}">{{ doc.order.code }}</a></td>
+                    <td>
+                        {{ doc.get_kind_display }}
+                        {% if doc.corrects %}<small class="text-muted">({% blocktrans with number=doc.corrects.number %}reverses {{ number }}{% endblocktrans %})</small>{% endif %}
+                    </td>
+                    <td>{{ doc.number|default:"–" }}</td>
+                    <td>
+                        {% include "pretix_szamlazz/_doc_state.html" %}
+                        {% if doc.error %}<br><small class="text-danger">{{ doc.error }}</small>{% endif %}
+                    </td>
+                    <td class="text-right">{% if doc.amount is not None %}{{ doc.amount|floatformat:"0g" }} Ft{% endif %}</td>
+                    <td>{{ doc.email }}</td>
+                    <td>
+                        {% if doc.imported %}{{ doc.issued|date:"SHORT_DATE_FORMAT" }} <small class="text-muted">({% trans "imported" %})</small>{% else %}{{ doc.issued|date:"SHORT_DATETIME_FORMAT" }}{% endif %}
+                    </td>
+                    <td class="text-right">
+                        {% if doc.customer_url %}
+                            <a href="{{ doc.customer_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-default btn-xs"><span class="fa fa-external-link"></span> {% trans "Open" %}</a>
+                        {% endif %}
+                        {% if doc.state == "failed" and can_retry %}
+                            <form class="form-inline" style="display: inline" action="{% url "plugins:pretix_szamlazz:sync" organizer=request.organizer.slug event=request.event.slug code=doc.order.code %}" method="post">
+                                {% csrf_token %}
+                                <input type="hidden" name="next" value="documents">
+                                <button type="submit" class="btn btn-primary btn-xs"><span class="fa fa-refresh"></span> {% trans "Retry" %}</button>
+                            </form>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="8" class="text-muted">{% trans "No documents yet." %}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% include "pretixcontrol/pagination.html" %}
+{% endblock %}

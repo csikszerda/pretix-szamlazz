@@ -1,0 +1,503 @@
+"""Keeps an order's szamlazz.hu invoices in line with the order.
+
+``sync(order_id)`` compares what the order should be invoiced for with the documents on record and
+takes one step at a time: issue an invoice, reverse (storno) an invoice that no longer matches, or
+find out what happened to a request that was interrupted. Each step is planned under a per-order
+database lock, and the szamlazz.hu request runs outside the transaction, after the document has
+been marked as being sent. So a crash or timeout leaves a document in the "sending" state, and the
+next run asks szamlazz.hu whether it exists before sending anything again: no duplicate invoices.
+"""
+
+import datetime
+import logging
+import zoneinfo
+from dataclasses import dataclass
+from decimal import Decimal
+from textwrap import dedent
+from typing import Optional, Union
+
+from django.core.exceptions import ObjectDoesNotExist
+from django.db import IntegrityError, transaction
+from django.utils.timezone import now
+from django_scopes import scopes_disabled
+from i18nfield.strings import LazyI18nString
+from xsdata.models.datatype import XmlDate
+
+from pretix.base.models import Order
+
+from . import szamlazz
+from .models import SzamlazzDocument as Doc, SzamlazzOrder
+from .szamlazz_types import szamla_letrehozas as L, szamla_sztorno as S
+
+logger = logging.getLogger(__name__)
+
+BUDAPEST = zoneinfo.ZoneInfo("Europe/Budapest")
+# A document stays "sending" at most this long before another run may check what happened to it.
+# Longer than a request can take (szamlazz.TIMEOUT).
+SENDING_GRACE = datetime.timedelta(minutes=5)
+
+REPLY_TO = "csikszerda.kozonsegszervezes@gmail.com"
+PAID_COMMENT = "A számla kiegyenlítése megtörtént, pénzügyi rendezést nem igényel."
+
+DONE = "done"  # nothing left to do
+WAIT = "wait"  # try again later (szamlazz.hu unavailable, or another run is mid-request)
+STUCK = "stuck"  # a document failed and needs a person to look at it
+
+
+class CannotInvoice(Exception):
+    """The order can't be invoiced as it is (missing address, wrong currency, ...)."""
+
+
+def hu(value) -> str:
+    if isinstance(value, LazyI18nString):
+        return value.localize("hu")
+    return str(value or "")
+
+
+def invoice_lines(order: Order) -> list[dict]:
+    """What an invoice for the order should contain, as plain data that can be stored and compared."""
+    lines = []
+    for p in order.positions.select_related("item", "variation", "subevent").order_by("positionid"):
+        ev = p.subevent or order.event
+        name = hu(p.item.name)
+        if p.variation:
+            name += f" – {hu(p.variation.value)}"
+        lines.append({
+            "name": name,
+            "comment": f"{hu(ev.name)} - {ev.date_from.astimezone(BUDAPEST):%Y. %m. %d. %H:%M}",
+            "price": str(p.price),
+            "tax_rate": str(p.tax_rate),
+        })
+    for f in order.fees.all():
+        lines.append({
+            "name": f.description or f.get_fee_type_display(),
+            "comment": "",
+            "price": str(f.value),
+            "tax_rate": str(f.tax_rate),
+        })
+    return lines
+
+
+def check_lines(order: Order, lines: list[dict]):
+    if order.event.currency != "HUF":
+        raise CannotInvoice(f"Only HUF can be invoiced, this event uses {order.event.currency}.")
+    taxed = [line["name"] for line in lines if Decimal(line["tax_rate"]) != 0]
+    if taxed:
+        # Invoices are issued as AAM (alanyi adómentes), which only fits untaxed prices.
+        raise CannotInvoice(f"Invoices are issued as tax-exempt (AAM), but these have VAT: {', '.join(taxed)}.")
+    total = sum((Decimal(line["price"]) for line in lines), Decimal("0"))
+    if total != order.total:
+        raise CannotInvoice(f"The invoice lines add up to {total}, but the order total is {order.total}.")
+
+
+def wanted_lines(order: Order) -> Optional[list[dict]]:
+    """The lines the order should currently be invoiced for, or None if it shouldn't have an invoice.
+
+    Raises CannotInvoice if it should have one but it can't be issued.
+    """
+    if order.testmode or order.status != Order.STATUS_PAID or order.total == 0:
+        return None
+    lines = invoice_lines(order)
+    check_lines(order, lines)
+    return lines
+
+
+def matches(doc: Doc, lines: Optional[list[dict]], order: Order) -> bool:
+    if lines is None:
+        return False
+    if doc.lines is None:
+        # Imported from szamlazz.hu: we only know the total, if that. If not even that, leave it be
+        # rather than reverse an invoice that may well be right.
+        return doc.amount is None or doc.amount == order.total
+    return doc.lines == lines
+
+
+def xml_date(d: datetime.datetime) -> XmlDate:
+    d = d.astimezone(BUDAPEST)
+    return XmlDate(year=d.year, month=d.month, day=d.day)
+
+
+def invoice_request(order: Order, doc: Doc) -> L.SzamlaLetrehozas:
+    try:
+        address = order.invoice_address
+    except ObjectDoesNotExist:
+        raise CannotInvoice("The order has no invoice address.")
+    today = xml_date(now())
+    comment = PAID_COMMENT
+    if address.internal_reference:
+        comment += f"\n\nVevő megjegyzése: {address.internal_reference}"
+    if doc.reference == order.code:
+        email_text = """\
+            Kedves [vevőneve]!
+
+            Köszönjük rendelésedet a Csíkszerda jegyboltjában!
+
+            Itt tudod megtekinteni a számládat:
+        """
+    else:
+        email_text = """\
+            Kedves [vevőneve]!
+
+            Módosult a rendelésed a Csíkszerda jegyboltjában, ezért új számlát állítottunk ki.
+
+            Itt tudod megtekinteni az új számládat:
+        """
+    return L.SzamlaLetrehozas(
+        beallitasok=L.Beallitasok(
+            szamlaagentkulcs=szamlazz.agent_key(),
+            eszamla=True,
+            valasz_verzio=2,  # XML response
+            szamla_letoltes=False,
+            szamla_kulso_azon=doc.reference,
+        ),
+        fejlec=L.Fejlec(
+            teljesites_datum=today,
+            fizetesi_hatarido_datum=today,
+            fizmod="Bankkártya",
+            penznem="HUF",
+            szamla_nyelve=L.SzamlaNyelve.HU,
+            fizetve=True,
+            rendeles_szam=doc.reference,
+            megjegyzes=comment,
+        ),
+        elado=L.Elado(
+            email_szoveg=dedent(email_text),
+            email_targy="Csíkszerda számla",
+            email_replyto=REPLY_TO,
+        ),
+        vevo=L.Vevo(
+            nev=address.company or address.name,
+            alairo_neve=address.name if address.company else None,
+            irsz=address.zipcode,
+            telepules=address.city,
+            cim=address.street,
+            email=order.email,
+            adoszam=address.custom_field if address.company else None,
+            adoszam_eu=address.vat_id if address.company else None,
+            orszag=address.country.name if address.country else None,
+            telefonszam=str(order.phone) if order.phone else None,
+            send_email=True,
+        ),
+        tetelek=L.Tetelek(tetel=[
+            L.Tetel(
+                megnevezes=line["name"],
+                megjegyzes=line["comment"] or None,
+                mennyiseg=1,
+                mennyisegi_egyseg="db",
+                netto_egysegar=float(line["price"]),
+                afakulcs="AAM",
+                netto_ertek=float(line["price"]),
+                afa_ertek=0,
+                brutto_ertek=float(line["price"]),
+            )
+            for line in doc.lines
+        ]),
+    )
+
+
+def storno_request(order: Order, doc: Doc) -> S.SzamlaSztorno:
+    return S.SzamlaSztorno(
+        beallitasok=S.Beallitasok(
+            szamlaagentkulcs=szamlazz.agent_key(),
+            eszamla=True,
+            szamla_letoltes=False,
+            valasz_verzio=2,  # XML response
+        ),
+        fejlec=S.Fejlec(
+            szamlaszam=doc.corrects.number,
+            kelt_datum=xml_date(now()),
+        ),
+        elado=S.Elado(
+            email_szoveg=dedent("""\
+                Kedves [vevőneve]!
+
+                Töröltük vagy módosítottuk rendelésedet a Csíkszerda jegyboltjában, ezért sztornóztuk a korábbi számládat.
+
+                Itt tudod megtekinteni a sztornó számládat:
+            """),
+            email_targy="Csíkszerda sztornó számla",
+            email_replyto=REPLY_TO,
+        ),
+        vevo=S.Vevo(email=order.email),
+    )
+
+
+def next_reference(order: Order, docs: list[Doc]) -> str:
+    n = sum(1 for d in docs if d.kind == Doc.KIND_INVOICE) + 1
+    return order.code if n == 1 else f"{order.code}-{n}"
+
+
+@dataclass
+class Step:
+    action: str  # DONE, WAIT, STUCK, "send", "resolve", "adopt", "again"
+    doc: Optional[Doc] = None
+
+
+def _lock(order_id: int) -> SzamlazzOrder:
+    try:
+        SzamlazzOrder.objects.get_or_create(order_id=order_id)
+    except IntegrityError:
+        pass  # created concurrently
+    return SzamlazzOrder.objects.select_for_update().get(order_id=order_id)
+
+
+def _plan(order_id: int) -> Step:
+    """Decide the next step. Runs inside a transaction holding the order's lock."""
+    state = _lock(order_id)
+    order = Order.objects.select_related("event").get(pk=order_id)
+    docs = list(order.szamlazz_documents.prefetch_related("corrections"))
+
+    sending = [d for d in docs if d.state == Doc.STATE_SENDING]
+    if sending:
+        doc = sending[0]
+        if doc.last_attempt and doc.last_attempt > now() - SENDING_GRACE:
+            return Step(WAIT)  # another run is waiting for szamlazz.hu right now
+        return Step("resolve", doc)
+
+    if not docs and not state.checked_existing:
+        if order.testmode:
+            state.checked_existing = True
+            state.save(update_fields=["checked_existing"])
+            return Step(DONE)
+        return Step("adopt")
+
+    for doc in docs:
+        if doc.kind == Doc.KIND_STORNO and doc.state == Doc.STATE_PENDING:
+            return Step("send", _mark_sending(doc))
+        if doc.kind == Doc.KIND_STORNO and doc.state == Doc.STATE_FAILED:
+            return Step(STUCK)
+
+    current = [d for d in docs if d.kind == Doc.KIND_INVOICE and d.state != Doc.STATE_SKIPPED and not d.is_reversed]
+    current = current[-1] if current else None
+    try:
+        wanted: Union[list[dict], CannotInvoice, None] = wanted_lines(order)
+    except CannotInvoice as e:
+        wanted = e
+
+    if current is None:
+        if wanted is None:
+            return Step(DONE)
+        doc = Doc(order=order, kind=Doc.KIND_INVOICE, reference=next_reference(order, docs), email=order.email,
+                  amount=order.total)
+        if isinstance(wanted, CannotInvoice):
+            doc.state = Doc.STATE_FAILED
+            doc.error = str(wanted)
+            doc.save()
+            order.log_action("pretix_szamlazz.invoice.failed", data={"error": doc.error})
+            return Step(STUCK)
+        doc.lines = wanted
+        doc.save()
+        return Step("send", _mark_sending(doc))
+
+    if current.state in (Doc.STATE_PENDING, Doc.STATE_FAILED):
+        # Never issued, so it can simply be changed or dropped.
+        if wanted is None:
+            current.state = Doc.STATE_SKIPPED
+            current.save(update_fields=["state"])
+            return Step("again")
+        if isinstance(wanted, CannotInvoice):
+            if current.state != Doc.STATE_FAILED or current.error != str(wanted):
+                current.state = Doc.STATE_FAILED
+                current.error = str(wanted)
+                current.save(update_fields=["state", "error"])
+                order.log_action("pretix_szamlazz.invoice.failed", data={"error": current.error})
+            return Step(STUCK)
+        if current.lines != wanted:
+            current.lines = wanted
+            current.amount = order.total
+            current.email = order.email
+            current.state = Doc.STATE_PENDING
+            current.error = ""
+            current.save(update_fields=["lines", "amount", "email", "state", "error"])
+        if current.state == Doc.STATE_FAILED:
+            return Step(STUCK)
+        return Step("send", _mark_sending(current))
+
+    if current.state == Doc.STATE_ISSUED and not matches(current, wanted if isinstance(wanted, list) else None, order):
+        if isinstance(wanted, CannotInvoice) and current.lines is None and order.status == Order.STATUS_PAID:
+            # Imported invoice for an order we can't invoice ourselves: leave it alone.
+            return Step(DONE)
+        storno = Doc.objects.create(order=order, kind=Doc.KIND_STORNO, corrects=current, reference=current.reference,
+                                    email=order.email, amount=-current.amount if current.amount is not None else None)
+        return Step("send", _mark_sending(storno))
+
+    return Step(DONE)
+
+
+def _mark_sending(doc: Doc) -> Doc:
+    doc.state = Doc.STATE_SENDING
+    doc.attempts += 1
+    doc.last_attempt = now()
+    doc.save(update_fields=["state", "attempts", "last_attempt"])
+    return doc
+
+
+def _finish(doc: Doc, **fields) -> bool:
+    """Store the outcome of a request, unless another run has taken over the document meanwhile."""
+    return Doc.objects.filter(pk=doc.pk, state=Doc.STATE_SENDING, attempts=doc.attempts).update(**fields) == 1
+
+
+def _send(doc: Doc) -> Optional[str]:
+    order = doc.order
+    try:
+        if doc.kind == Doc.KIND_INVOICE:
+            result = szamlazz.create_invoice(invoice_request(order, doc))
+        else:
+            result = szamlazz.reverse_invoice(storno_request(order, doc))
+    except (CannotInvoice, szamlazz.SzamlazzError) as e:
+        if _finish(doc, state=Doc.STATE_FAILED, error=str(e)):
+            order.log_action(f"pretix_szamlazz.{doc.kind}.failed", data={"error": str(e)})
+        return STUCK
+    except szamlazz.SzamlazzUnavailable as e:
+        # The outcome is unknown. The document stays "sending" and is checked on the next run.
+        logger.warning("szamlazz.hu request for order %s interrupted: %s", order.code, e)
+        Doc.objects.filter(pk=doc.pk, state=Doc.STATE_SENDING).update(error=str(e))
+        return WAIT
+    if _finish(doc, state=Doc.STATE_ISSUED, number=result.number, issued=now(), error="",
+               customer_url=result.customer_url or "",
+               amount=result.gross if result.gross is not None and doc.kind == Doc.KIND_INVOICE else doc.amount):
+        _log_issued(order, doc, result.number)
+        logger.info("szamlazz.hu %s %s issued for order %s", doc.kind, result.number, order.code)
+    return None
+
+
+def _log_issued(order: Order, doc: Doc, number: str):
+    data = {"number": number, "email": doc.email}
+    if doc.kind == Doc.KIND_STORNO:
+        data["corrects"] = doc.corrects.number
+    order.log_action(f"pretix_szamlazz.{doc.kind}.issued", data=data)
+
+
+def _resolve(doc: Doc) -> Optional[str]:
+    """Find out whether an interrupted request went through."""
+    order = doc.order
+    try:
+        if doc.kind == Doc.KIND_INVOICE:
+            found = szamlazz.find_invoice(order_number=doc.reference)
+            if found and found.type == "SS":
+                # The invoice exists but someone already reversed it on szamlazz.hu.
+                found.number, found.reversed = found.referenced_number, True
+            storno_number = None
+        else:
+            found = szamlazz.find_invoice(number=doc.corrects.number)
+            if found is None:
+                if _finish(doc, state=Doc.STATE_FAILED,
+                           error=f"Invoice {doc.corrects.number} doesn't exist on szamlazz.hu."):
+                    order.log_action("pretix_szamlazz.storno.failed", data={"error": "invoice not found"})
+                return STUCK
+            storno_number = ""
+            if found.reversed:
+                latest = szamlazz.find_invoice(order_number=doc.reference)
+                if latest and latest.type == "SS" and latest.referenced_number == doc.corrects.number:
+                    storno_number = latest.number
+    except (szamlazz.SzamlazzUnavailable, szamlazz.SzamlazzError) as e:
+        logger.warning("Checking szamlazz.hu for order %s failed: %s", order.code, e)
+        Doc.objects.filter(pk=doc.pk, state=Doc.STATE_SENDING).update(error=f"Checking szamlazz.hu failed: {e}")
+        return WAIT
+
+    if doc.kind == Doc.KIND_INVOICE and found:
+        if _finish(doc, state=Doc.STATE_ISSUED, number=found.number, issued=now(), error="",
+                   amount=found.gross if found.gross is not None else doc.amount):
+            _log_issued(order, doc, found.number)
+    elif doc.kind == Doc.KIND_STORNO and found.reversed:
+        if _finish(doc, state=Doc.STATE_ISSUED, number=storno_number, issued=now(), error=""):
+            _log_issued(order, doc, storno_number)
+    else:
+        # It didn't go through: send it again.
+        _finish(doc, state=Doc.STATE_PENDING)
+    return None
+
+
+def _adopt(order_id: int) -> Optional[str]:
+    """Link invoices that szamlazz.hu already has for the order (issued before records were kept)."""
+    order = Order.objects.get(pk=order_id)
+    try:
+        found = szamlazz.find_invoice(order_number=order.code)
+    except szamlazz.SzamlazzUnavailable as e:
+        SzamlazzOrder.objects.filter(order_id=order_id).update(last_error=f"Checking szamlazz.hu failed: {e}")
+        return WAIT
+    except szamlazz.SzamlazzError as e:
+        SzamlazzOrder.objects.filter(order_id=order_id).update(last_error=f"Checking szamlazz.hu failed: {e}")
+        return STUCK
+    with transaction.atomic():
+        state = _lock(order_id)
+        if state.checked_existing or order.szamlazz_documents.exists():
+            return None
+        if found:
+            import_found(order, found)
+        state.checked_existing = True
+        state.last_error = ""
+        state.save(update_fields=["checked_existing", "last_error"])
+    return None
+
+
+def import_found(order: Order, found: szamlazz.FoundInvoice):
+    issued = None
+    if found.issue_date:
+        issued = datetime.datetime.fromisoformat(found.issue_date).replace(tzinfo=BUDAPEST)
+    common = dict(order=order, reference=order.code, state=Doc.STATE_ISSUED, email=found.email or order.email,
+                  imported=True, issued=issued)
+    if found.type == "SS":
+        invoice = Doc.objects.create(kind=Doc.KIND_INVOICE, number=found.referenced_number,
+                                     amount=-found.gross if found.gross is not None else None, **common)
+        Doc.objects.create(kind=Doc.KIND_STORNO, corrects=invoice, number=found.number, amount=found.gross, **common)
+    else:
+        invoice = Doc.objects.create(kind=Doc.KIND_INVOICE, number=found.number, amount=found.gross, **common)
+        if found.reversed:
+            Doc.objects.create(kind=Doc.KIND_STORNO, corrects=invoice, number="",
+                               amount=-found.gross if found.gross is not None else None, **common)
+    order.log_action("pretix_szamlazz.invoice.imported", data={"number": invoice.number})
+
+
+def sync(order_id: int) -> str:
+    """Bring the order's szamlazz.hu documents up to date. Returns DONE, WAIT or STUCK."""
+    started = now()
+    for _ in range(10):
+        with transaction.atomic():
+            step = _plan(order_id)
+        if step.action == "send":
+            result = _send(step.doc)
+        elif step.action == "resolve":
+            result = _resolve(step.doc)
+        elif step.action == "adopt":
+            result = _adopt(order_id)
+        elif step.action == "again":
+            result = None
+        else:
+            result = step.action
+        if result in (WAIT, STUCK, DONE):
+            break
+    else:
+        result = WAIT
+
+    with transaction.atomic():
+        state = _lock(order_id)
+        state.last_synced = now()
+        fields = ["last_synced"]
+        if result != WAIT and not (state.sync_requested and state.sync_requested > started):
+            # Done for now, unless the order changed while we were working.
+            state.needs_sync = False
+            fields.append("needs_sync")
+        if result == DONE and state.last_error:
+            state.last_error = ""
+            fields.append("last_error")
+        state.save(update_fields=fields)
+        if result != WAIT and state.needs_sync:
+            result = WAIT
+    return result
+
+
+def request_sync(order: Order):
+    """Note that the order needs syncing, in the caller's transaction, and queue the job after commit.
+
+    Never raises: invoicing problems must not get in the way of payments or cancellations.
+    """
+    from .tasks import enqueue
+
+    try:
+        with transaction.atomic(), scopes_disabled():
+            SzamlazzOrder.objects.update_or_create(order=order, defaults={"needs_sync": True, "sync_requested": now()})
+    except Exception:
+        logger.exception("Could not record that order %s needs a szamlazz.hu invoice update", order.code)
+        return
+    transaction.on_commit(lambda: enqueue(order))

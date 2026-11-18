@@ -1,18 +1,37 @@
 { lib
 , buildPythonPackage
-, fetchFromGitHub
 , pretix-plugin-build
 , setuptools
 , xsdata
 , requests
+, pretix
+, pytestCheckHook
+, pytest-django
+, lxml
 }:
 
 buildPythonPackage rec {
   pname = "pretix-szamlazz";
-  version = "1.0.0";
+  version = "2.0.0";
   pyproject = true;
 
-  src = ./.;
+  # Only the plugin's own files, so scratch scripts in the checkout never end up in the package.
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.difference
+      (lib.fileset.unions [
+        ./pretix_szamlazz
+        ./tests
+        ./xsd
+        ./pyproject.toml
+        ./setup.py
+        ./setup.cfg
+        ./MANIFEST.in
+        ./LICENSE
+        ./README.rst
+      ])
+      (lib.fileset.fileFilter (file: file.hasExt "pyc" || file.hasExt "mo") ./.);
+  };
 
   build-system = [
     pretix-plugin-build
@@ -24,7 +43,16 @@ buildPythonPackage rec {
     requests
   ];
 
-  doCheck = false; # no tests
+  nativeCheckInputs = [
+    pretix
+    pytestCheckHook
+    pytest-django
+    lxml
+  ];
+
+  preCheck = ''
+    export HOME=$(mktemp -d)
+  '';
 
   pythonImportsCheck = [
     "pretix_szamlazz"

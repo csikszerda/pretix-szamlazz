@@ -1,0 +1,81 @@
+from django.contrib import messages
+from django.db import transaction
+from django.db.models import Count, Exists, OuterRef
+from django.http import Http404
+from django.shortcuts import redirect
+from django.urls import reverse
+from django.utils.translation import gettext_lazy as _
+from django.views import View
+from django.views.generic import ListView
+
+from pretix.base.models import Order
+from pretix.control.permissions import EventPermissionRequiredMixin
+
+from . import invoicing
+from .models import SzamlazzDocument, SzamlazzOrder
+
+
+class DocumentListView(EventPermissionRequiredMixin, ListView):
+    """All szamlazz.hu invoices and storno invoices of the event, newest first."""
+
+    template_name = "pretix_szamlazz/documents.html"
+    permission = "event.orders:read"
+    context_object_name = "docs"
+    paginate_by = 50
+
+    def get_queryset(self):
+        qs = (SzamlazzDocument.objects
+              .filter(order__event=self.request.event)
+              .select_related("order", "corrects")
+              .order_by("-id"))
+        state = self.request.GET.get("state")
+        if state in dict(SzamlazzDocument.STATES):
+            qs = qs.filter(state=state)
+        return qs
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        event = self.request.event
+        counts = dict(SzamlazzDocument.objects.filter(order__event=event)
+                      .values_list("state").annotate(n=Count("id")).order_by())
+        ctx["states"] = [(key, label, counts.get(key, 0)) for key, label in SzamlazzDocument.STATES]
+        ctx["state"] = self.request.GET.get("state", "")
+        # Paid orders that should have an invoice but have none issued (and none on its way).
+        has_invoice = SzamlazzDocument.objects.filter(
+            order=OuterRef("pk"), kind=SzamlazzDocument.KIND_INVOICE,
+            state__in=(SzamlazzDocument.STATE_ISSUED, SzamlazzDocument.STATE_PENDING, SzamlazzDocument.STATE_SENDING),
+        )
+        ctx["missing"] = list(Order.objects
+                              .filter(event=event, status=Order.STATUS_PAID, testmode=False, total__gt=0)
+                              .exclude(Exists(has_invoice))
+                              .order_by("datetime")
+                              .values_list("code", flat=True)[:200])
+        ctx["waiting"] = SzamlazzOrder.objects.filter(order__event=event, needs_sync=True).count()
+        ctx["can_retry"] = self.request.user.has_event_permission(
+            self.request.organizer, event, "event.orders:write", request=self.request)
+        return ctx
+
+
+class SyncView(EventPermissionRequiredMixin, View):
+    """Retry failed documents of an order and bring its invoices up to date now."""
+
+    permission = "event.orders:write"
+
+    def post(self, request, *args, **kwargs):
+        try:
+            order = Order.objects.get(event=request.event, code=kwargs["code"])
+        except Order.DoesNotExist:
+            raise Http404()
+        with transaction.atomic():
+            order.szamlazz_documents.filter(state=SzamlazzDocument.STATE_FAILED).update(
+                state=SzamlazzDocument.STATE_PENDING, error="")
+            SzamlazzOrder.objects.filter(order=order).update(last_error="")
+            invoicing.request_sync(order)
+            order.log_action("pretix_szamlazz.retry", user=request.user)
+        messages.success(request, _("The order's szamlazz.hu invoices are being updated. Reload the page in a "
+                                    "moment to see the result."))
+        if request.POST.get("next") == "documents":
+            return redirect(reverse("plugins:pretix_szamlazz:documents", kwargs={
+                "organizer": request.organizer.slug, "event": request.event.slug}))
+        return redirect(reverse("control:event.order", kwargs={
+            "organizer": request.organizer.slug, "event": request.event.slug, "code": order.code}))

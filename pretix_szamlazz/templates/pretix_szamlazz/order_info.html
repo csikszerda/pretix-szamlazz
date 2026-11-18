@@ -1,0 +1,78 @@
+{% load i18n %}
+<div class="panel panel-default">
+    <div class="panel-heading">
+        <h3 class="panel-title">Számlázz.hu</h3>
+    </div>
+    <div class="panel-body">
+        {% if state.last_error %}
+            <div class="alert alert-danger">{{ state.last_error }}</div>
+        {% endif %}
+        {% if docs %}
+            <table class="table table-condensed">
+                <thead>
+                <tr>
+                    <th>{% trans "Document" %}</th>
+                    <th>{% trans "Number" %}</th>
+                    <th>{% trans "Status" %}</th>
+                    <th class="text-right">{% trans "Amount" %}</th>
+                    <th>{% trans "Sent" %}</th>
+                    <th></th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for doc in docs %}
+                    <tr>
+                        <td>
+                            {{ doc.get_kind_display }}
+                            {% if doc.corrects %}<br><small class="text-muted">{% blocktrans with number=doc.corrects.number %}reverses {{ number }}{% endblocktrans %}</small>{% endif %}
+                            {% if doc.is_reversed %}<br><small class="text-muted">{% trans "reversed" %}</small>{% endif %}
+                        </td>
+                        <td>{{ doc.number|default:"–" }}</td>
+                        <td>{% include "pretix_szamlazz/_doc_state.html" %}</td>
+                        <td class="text-right">{% if doc.amount is not None %}{{ doc.amount|floatformat:"0g" }} Ft{% endif %}</td>
+                        <td>
+                            {% if doc.state == "issued" %}
+                                {% if doc.imported %}
+                                    {% blocktrans with date=doc.issued|date:"SHORT_DATE_FORMAT" %}Issued {{ date }}, before this record was kept{% endblocktrans %}
+                                {% else %}
+                                    {% blocktrans with date=doc.issued|date:"SHORT_DATETIME_FORMAT" email=doc.email %}{{ date }}, emailed to {{ email }} by szamlazz.hu{% endblocktrans %}
+                                {% endif %}
+                            {% elif doc.last_attempt %}
+                                <small class="text-muted">{% blocktrans with date=doc.last_attempt|date:"SHORT_DATETIME_FORMAT" count attempts=doc.attempts %}{{ attempts }} attempt, last {{ date }}{% plural %}{{ attempts }} attempts, last {{ date }}{% endblocktrans %}</small>
+                            {% endif %}
+                            {% if doc.error %}<br><span class="text-danger">{{ doc.error }}</span>{% endif %}
+                        </td>
+                        <td class="text-right">
+                            {% if doc.customer_url %}
+                                <a href="{{ doc.customer_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-default btn-xs">
+                                    <span class="fa fa-external-link"></span> {% trans "Open" %}
+                                </a>
+                            {% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        {% elif order.testmode %}
+            <p class="text-muted">{% trans "Test mode orders are not invoiced." %}</p>
+        {% elif state and not state.checked_existing %}
+            <p class="text-muted">{% trans "Checking szamlazz.hu for this order…" %}</p>
+        {% elif order.status == "p" and order.total > 0 %}
+            <p class="text-warning">{% trans "This paid order has no szamlazz.hu invoice on record. The button below looks it up on szamlazz.hu and issues one if there is none." %}</p>
+        {% else %}
+            <p class="text-muted">{% trans "No szamlazz.hu invoice. Orders get one once they are paid (free orders don't)." %}</p>
+        {% endif %}
+        {% if state.needs_sync %}
+            <p class="text-muted"><span class="fa fa-cog fa-spin"></span> {% trans "An update of this order's invoices is in progress." %}</p>
+        {% endif %}
+        {% if can_retry %}
+            <form action="{% url "plugins:pretix_szamlazz:sync" organizer=event.organizer.slug event=event.slug code=order.code %}" method="post">
+                {% csrf_token %}
+                <button type="submit" class="btn {% if has_failed %}btn-primary{% else %}btn-default{% endif %} btn-sm">
+                    <span class="fa fa-refresh"></span>
+                    {% if has_failed %}{% trans "Retry" %}{% else %}{% trans "Check and update now" %}{% endif %}
+                </button>
+            </form>
+        {% endif %}
+    </div>
+</div>

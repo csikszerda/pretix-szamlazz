@@ -1,0 +1,374 @@
+import datetime
+import pathlib
+from decimal import Decimal
+
+import pytest
+from django.core.management import call_command
+from django.test import override_settings
+from django.utils.timezone import now
+from django_scopes import scopes_disabled
+from lxml import etree
+from xsdata.formats.dataclass.context import XmlContext
+from xsdata.formats.dataclass.serializers import XmlSerializer
+
+from pretix.base.models import Order, OrderPayment
+from pretix_szamlazz import invoicing
+from pretix_szamlazz.models import SzamlazzDocument as Doc, SzamlazzOrder
+
+from .conftest import make_order
+
+pytestmark = pytest.mark.django_db
+XSD = pathlib.Path(__file__).parent.parent / "xsd"
+
+
+def sync(order):
+    with scopes_disabled():
+        return invoicing.sync(order.pk)
+
+
+def docs(order):
+    with scopes_disabled():
+        return list(Doc.objects.filter(order=order).select_related("corrects").prefetch_related("corrections").order_by("id"))
+
+
+def log_actions(order):
+    with scopes_disabled():
+        return [entry.action_type for entry in order.all_logentries().order_by("id")]
+
+
+def creates(fake):
+    return [r for r in fake.requests if r[0] != "action-szamla_agent_xml"]
+
+
+def backdate_sending(order):
+    with scopes_disabled():
+        Doc.objects.filter(order=order, state=Doc.STATE_SENDING).update(
+            last_attempt=now() - datetime.timedelta(minutes=10))
+
+
+def test_paid_order_is_invoiced(fake, order):
+    assert sync(order) == invoicing.DONE
+    [doc] = docs(order)
+    [invoice] = fake.invoices
+    assert doc.kind == Doc.KIND_INVOICE and doc.state == Doc.STATE_ISSUED
+    assert doc.number == invoice["number"]
+    assert doc.reference == "ABC12" == invoice["order_number"]
+    assert doc.amount == Decimal("3000") == invoice["gross"]
+    assert doc.email == "vevo@example.com" == invoice["email"]
+    assert doc.customer_url.startswith("https://www.szamlazz.hu/")
+    assert doc.issued is not None
+    assert invoice["buyer"] == "Kiss Anna"
+    assert invoice["lines"] == ["Jegy"]
+    # It first checked whether szamlazz.hu already had an invoice for the order.
+    assert fake.requests[0][0] == "action-szamla_agent_xml"
+    assert "pretix_szamlazz.invoice.issued" in log_actions(order)
+
+
+def test_sync_is_idempotent(fake, order):
+    sync(order)
+    n = len(fake.requests)
+    assert sync(order) == invoicing.DONE
+    assert len(fake.requests) == n
+    assert len(fake.invoices) == 1
+
+
+def test_lost_response_after_creation_does_not_duplicate(fake, order):
+    fake.fail_next = "timeout_after"
+    assert sync(order) == invoicing.WAIT
+    [doc] = docs(order)
+    assert doc.state == Doc.STATE_SENDING
+    assert "timed out" in doc.error
+
+    # Too soon: another run might still be waiting for szamlazz.hu.
+    n = len(fake.requests)
+    assert sync(order) == invoicing.WAIT
+    assert len(fake.requests) == n
+
+    backdate_sending(order)
+    assert sync(order) == invoicing.DONE
+    [doc] = docs(order)
+    assert doc.state == Doc.STATE_ISSUED
+    assert len(fake.invoices) == 1
+    assert doc.number == fake.invoices[0]["number"]
+    assert len(creates(fake)) == 1
+
+
+def test_timeout_before_creation_is_sent_again(fake, order):
+    fake.fail_next = "timeout_before"
+    assert sync(order) == invoicing.WAIT
+    backdate_sending(order)
+    assert sync(order) == invoicing.DONE
+    assert len(fake.invoices) == 1
+    assert len(creates(fake)) == 2
+    assert docs(order)[0].attempts == 2
+
+
+def test_maintenance_is_retried(fake, order):
+    fake.fail_next = "maintenance"
+    assert sync(order) == invoicing.WAIT
+    backdate_sending(order)
+    assert sync(order) == invoicing.DONE
+    assert len(fake.invoices) == 1
+
+
+def test_lookup_outage_waits(fake, order):
+    fake.fail_next = "timeout_after"
+    sync(order)
+    backdate_sending(order)
+    fake.lookups_unavailable = True
+    assert sync(order) == invoicing.WAIT
+    assert docs(order)[0].state == Doc.STATE_SENDING
+    fake.lookups_unavailable = False
+    assert sync(order) == invoicing.DONE
+    assert len(fake.invoices) == 1
+
+
+def test_rejected_invoice_waits_for_a_person(fake, order):
+    fake.fail_next = ("error", "57", "Hibás XML")
+    assert sync(order) == invoicing.STUCK
+    [doc] = docs(order)
+    assert doc.state == Doc.STATE_FAILED
+    assert doc.error == "57: Hibás XML"
+    assert "pretix_szamlazz.invoice.failed" in log_actions(order)
+
+    n = len(fake.requests)
+    assert sync(order) == invoicing.STUCK
+    assert len(fake.requests) == n
+
+    # What the retry button does.
+    with scopes_disabled():
+        Doc.objects.filter(pk=doc.pk).update(state=Doc.STATE_PENDING, error="")
+    assert sync(order) == invoicing.DONE
+    assert docs(order)[0].state == Doc.STATE_ISSUED
+    assert len(fake.invoices) == 1
+
+
+def test_cancelled_order_gets_storno(fake, order):
+    sync(order)
+    order.status = Order.STATUS_CANCELED
+    order.save()
+    assert sync(order) == invoicing.DONE
+    invoice, storno = docs(order)
+    assert storno.kind == Doc.KIND_STORNO and storno.state == Doc.STATE_ISSUED
+    assert storno.corrects == invoice
+    assert storno.number == fake.stornos[0]["number"]
+    assert fake.stornos[0]["ref"] == invoice.number
+    assert invoice.is_reversed
+    assert "pretix_szamlazz.storno.issued" in log_actions(order)
+    n = len(fake.requests)
+    assert sync(order) == invoicing.DONE
+    assert len(fake.requests) == n
+
+
+def test_unpaid_order_is_not_invoiced(fake, event, item):
+    order = make_order(event, item, status=Order.STATUS_PENDING)
+    assert sync(order) == invoicing.DONE
+    order.status = Order.STATUS_CANCELED
+    order.save()
+    assert sync(order) == invoicing.DONE
+    assert docs(order) == []
+    assert creates(fake) == []
+
+
+def test_order_cancelled_before_invoice_went_out(fake, order):
+    fake.fail_next = ("error", "57", "Hibás XML")
+    sync(order)
+    order.status = Order.STATUS_CANCELED
+    order.save()
+    assert sync(order) == invoicing.DONE
+    assert docs(order)[0].state == Doc.STATE_SKIPPED
+    assert fake.invoices == []
+
+
+def test_changed_order_is_reissued(fake, event, item):
+    order = make_order(event, item, prices=(Decimal("3000"), Decimal("2000")))
+    sync(order)
+    with scopes_disabled():
+        position = order.positions.get(positionid=2)
+        position.canceled = True
+        position.save()
+    order.total = Decimal("3000")
+    order.save()
+    assert sync(order) == invoicing.DONE
+    first, storno, second = docs(order)
+    assert storno.corrects == first and storno.state == Doc.STATE_ISSUED
+    assert second.reference == "ABC12-2" and second.state == Doc.STATE_ISSUED
+    assert second.amount == Decimal("3000")
+    assert [i["gross"] for i in fake.invoices] == [Decimal("5000"), Decimal("3000")]
+    assert fake.invoices[0]["reversed"]
+
+
+def test_existing_invoice_is_adopted(fake, order):
+    fake.docs.append(dict(number="E-OLD-1", type="SZ", ref="", order_number="ABC12", reversed=False,
+                          gross=Decimal("3000"), email="vevo@example.com"))
+    assert sync(order) == invoicing.DONE
+    [doc] = docs(order)
+    assert doc.imported and doc.number == "E-OLD-1" and doc.state == Doc.STATE_ISSUED
+    assert doc.lines is None
+    assert creates(fake) == []
+    assert "pretix_szamlazz.invoice.imported" in log_actions(order)
+
+
+def test_existing_invoice_with_wrong_total_is_reissued(fake, order):
+    fake.docs.append(dict(number="E-OLD-1", type="SZ", ref="", order_number="ABC12", reversed=False,
+                          gross=Decimal("5000"), email="vevo@example.com"))
+    assert sync(order) == invoicing.DONE
+    old, storno, new = docs(order)
+    assert old.number == "E-OLD-1" and storno.corrects == old
+    assert new.reference == "ABC12-2" and new.amount == Decimal("3000")
+
+
+def test_existing_invoice_without_total_is_left_alone(fake, order):
+    fake.docs.append(dict(number="E-OLD-1", type="SZ", ref="", order_number="ABC12", reversed=False,
+                          gross="", email="vevo@example.com"))
+    assert sync(order) == invoicing.DONE
+    [doc] = docs(order)
+    assert doc.number == "E-OLD-1" and doc.amount is None
+    assert creates(fake) == []
+
+
+def test_existing_reversed_invoice_is_adopted(fake, event, item):
+    order = make_order(event, item, status=Order.STATUS_CANCELED)
+    fake.docs.append(dict(number="E-OLD-1", type="SZ", ref="", order_number="ABC12", reversed=True,
+                          gross=Decimal("3000"), email="vevo@example.com"))
+    fake.docs.append(dict(number="E-OLD-2", type="SS", ref="E-OLD-1", order_number="ABC12", reversed=False,
+                          gross=Decimal("-3000"), email="vevo@example.com"))
+    assert sync(order) == invoicing.DONE
+    invoice, storno = docs(order)
+    assert (invoice.number, storno.number) == ("E-OLD-1", "E-OLD-2")
+    assert storno.corrects == invoice and invoice.is_reversed
+    assert creates(fake) == []
+
+
+def test_test_mode_orders_are_not_invoiced(fake, event, item):
+    order = make_order(event, item, testmode=True)
+    assert sync(order) == invoicing.DONE
+    assert fake.requests == []
+    assert docs(order) == []
+
+
+def test_free_orders_are_not_invoiced(fake, event, item):
+    order = make_order(event, item, prices=(Decimal("0"),))
+    assert sync(order) == invoicing.DONE
+    assert creates(fake) == []
+
+
+def test_wrong_currency_fails_visibly(fake, event, order):
+    event.currency = "EUR"
+    event.save()
+    assert sync(order) == invoicing.STUCK
+    [doc] = docs(order)
+    assert doc.state == Doc.STATE_FAILED and "Only HUF" in doc.error
+    assert creates(fake) == []
+
+
+def test_taxed_items_fail_visibly(fake, order):
+    with scopes_disabled():
+        order.positions.update(tax_rate=Decimal("27"))
+    assert sync(order) == invoicing.STUCK
+    assert "VAT" in docs(order)[0].error
+    assert creates(fake) == []
+
+
+def test_missing_invoice_address_fails_visibly(fake, order):
+    with scopes_disabled():
+        order.invoice_address.delete()
+    assert sync(order) == invoicing.STUCK
+    assert "no invoice address" in docs(order)[0].error
+    assert creates(fake) == []
+
+
+def test_request_matches_szamlazz_schema(fake, order):
+    with scopes_disabled():
+        doc = Doc(order=order, kind=Doc.KIND_INVOICE, reference=order.code,
+                  lines=invoicing.invoice_lines(order))
+        xml = XmlSerializer(context=XmlContext()).render(invoicing.invoice_request(order, doc))
+    schema = etree.XMLSchema(etree.parse(str(XSD / "szamla-letrehozas.xsd")))
+    schema.assertValid(etree.fromstring(xml.encode()))
+
+
+def test_payment_issues_invoice(fake, event, item, django_capture_on_commit_callbacks):
+    order = make_order(event, item, status=Order.STATUS_PENDING)
+    with scopes_disabled():
+        payment = order.payments.create(amount=order.total, provider="manual", state=OrderPayment.PAYMENT_STATE_CREATED)
+    with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
+        payment.confirm(send_mail=False)
+    order.refresh_from_db()
+    assert order.status == Order.STATUS_PAID
+    [doc] = docs(order)
+    assert doc.state == Doc.STATE_ISSUED
+    with scopes_disabled():
+        assert not SzamlazzOrder.objects.get(order=order).needs_sync
+
+
+def test_payment_goes_through_when_szamlazz_is_down(fake, event, item, django_capture_on_commit_callbacks):
+    order = make_order(event, item, status=Order.STATUS_PENDING)
+    fake.lookups_unavailable = True
+    with scopes_disabled():
+        payment = order.payments.create(amount=order.total, provider="manual", state=OrderPayment.PAYMENT_STATE_CREATED)
+    with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
+        payment.confirm(send_mail=False)
+    order.refresh_from_db()
+    assert order.status == Order.STATUS_PAID
+    assert fake.invoices == []
+    with scopes_disabled():
+        assert SzamlazzOrder.objects.get(order=order).needs_sync
+
+
+def test_cancelling_issues_storno(fake, order, django_capture_on_commit_callbacks):
+    from pretix.base.services.orders import cancel_order
+
+    sync(order)
+    with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
+        cancel_order(order.pk, send_mail=False)
+    assert [d.kind for d in docs(order)] == [Doc.KIND_INVOICE, Doc.KIND_STORNO]
+    assert fake.stornos
+
+
+def test_order_page_shows_invoice(client, admin, fake, order):
+    sync(order)
+    client.login(email="admin@example.com", password="admin")
+    page = client.get("/control/event/csikszerda/popup/orders/ABC12/").content.decode()
+    assert "Számlázz.hu" in page
+    assert fake.invoices[0]["number"] in page
+    assert "vevo@example.com" in page
+
+
+def test_documents_page_lists_problems(client, admin, fake, event, item):
+    order = make_order(event, item)
+    fake.fail_next = ("error", "57", "Hibás XML")
+    sync(order)
+    make_order(event, item, code="NOINV")
+    client.login(email="admin@example.com", password="admin")
+    page = client.get("/control/event/csikszerda/popup/szamlazz/").content.decode()
+    assert "57: Hibás XML" in page
+    assert "NOINV" in page
+
+
+def test_retry_button(client, admin, fake, order, django_capture_on_commit_callbacks):
+    fake.fail_next = ("error", "57", "Hibás XML")
+    sync(order)
+    client.login(email="admin@example.com", password="admin")
+    with django_capture_on_commit_callbacks(execute=True):
+        response = client.post("/control/event/csikszerda/popup/szamlazz/sync/ABC12/")
+    assert response.status_code == 302
+    assert docs(order)[0].state == Doc.STATE_ISSUED
+    assert "pretix_szamlazz.retry" in log_actions(order)
+
+
+def test_import_command(fake, event, item, capsys):
+    order = make_order(event, item)
+    make_order(event, item, code="NOINV")
+    fake.docs.append(dict(number="E-OLD-1", type="SZ", ref="", order_number="ABC12", reversed=False,
+                          gross=Decimal("3000"), email="vevo@example.com"))
+    call_command("szamlazz_import", "--delay", "0")
+    out = capsys.readouterr().out
+    assert "NOINV: paid, but has no valid invoice" in out
+    [doc] = docs(order)
+    assert doc.imported and doc.number == "E-OLD-1"
+    assert creates(fake) == []
+
+
+def test_migrations_match_models():
+    with override_settings(MIGRATION_MODULES={}):
+        call_command("makemigrations", "pretix_szamlazz", "--check", "--dry-run")
