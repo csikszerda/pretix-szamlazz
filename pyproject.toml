@@ -30,8 +30,8 @@ requires = [
 ]
 
 [project.urls]
-homepage = "https://github.com/chpatrick/pretix-szamlazz"
-repository = "https://github.com/chpatrick/pretix-szamlazz"
+homepage = "https://github.com/csikszerda/pretix-szamlazz"
+repository = "https://github.com/csikszerda/pretix-szamlazz"
 
 [tool.setuptools]
 include-package-data = true
@@ -45,3 +45,6 @@ namespaces = false
 
 [tool.basedpyright]
 reportUnknownMemberType = false
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "pretix.testutils.settings"
+testpaths = ["tests"]
