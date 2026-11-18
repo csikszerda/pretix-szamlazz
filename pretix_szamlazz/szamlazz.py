@@ -22,11 +22,11 @@ def szamlazz_request(form_entry: str, request: object, response_type: type[T]) -
   except:
     raise RuntimeError(f"Could not parse response: " + response.text)
 
-def szamla_letrehozas(szamla: SzamlaLetrehozas) -> SzamlaValasz:
-  return szamlazz_request("action-xmlagentxmlfile", szamla, SzamlaValasz)
+def szamla_letrehozas(szamla: SzamlaLetrehozas) -> Szamlavalasz:
+  return szamlazz_request("action-xmlagentxmlfile", szamla, Szamlavalasz)
 
-def szamla_sztorno(sztorno: SzamlaSztorno) -> SzamlaValasz:
-  return szamlazz_request("action-szamla_agent_st", sztorno, SzamlaValasz)
+def szamla_sztorno(sztorno: SzamlaSztorno) -> Szamlavalasz:
+  return szamlazz_request("action-szamla_agent_st", sztorno, Szamlavalasz)
 
 def szamla_xml_lekeres(lekeres: SzamlaXmlLekeres) -> Szamla:
   return szamlazz_request("action-szamla_agent_xml", lekeres, Szamla) 

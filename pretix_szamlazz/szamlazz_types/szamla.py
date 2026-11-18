@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional
+from typing import Optional
+
 from xsdata.models.datatype import XmlDate
 
 __NAMESPACE__ = "http://www.szamlazz.hu/szamla"
@@ -616,7 +617,7 @@ class Kifizetesek:
     class Meta:
         name = "kifizetesekTipus"
 
-    kifizetes: List[Kifizetes] = field(
+    kifizetes: list[Kifizetes] = field(
         default_factory=list,
         metadata={
             "type": "Element",
@@ -970,7 +971,7 @@ class Osszegek:
     class Meta:
         name = "osszegekTipus"
 
-    afakulcsossz: List[Afakulcsossz] = field(
+    afakulcsossz: list[Afakulcsossz] = field(
         default_factory=list,
         metadata={
             "type": "Element",
@@ -992,7 +993,7 @@ class Qutetek:
     class Meta:
         name = "qutetekTipus"
 
-    qutet: List[Qutet] = field(
+    qutet: list[Qutet] = field(
         default_factory=list,
         metadata={
             "type": "Element",
@@ -1006,7 +1007,7 @@ class Tetelek:
     class Meta:
         name = "tetelekTipus"
 
-    tetel: List[Tetel] = field(
+    tetel: list[Tetel] = field(
         default_factory=list,
         metadata={
             "type": "Element",

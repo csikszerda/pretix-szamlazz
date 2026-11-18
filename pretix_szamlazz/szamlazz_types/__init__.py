@@ -17,38 +17,64 @@ from .szamla import (
     Qutetek,
     Szallito,
     Szamla,
-    Tetel as Tetel,
-    Tetelek as Tetelek,
     Totalossz,
+)
+from .szamla import (
+    Tetel as Tetel,
+)
+from .szamla import (
+    Tetelek as Tetelek,
+)
+from .szamla import (
     Vevo as Vevo,
 )
 from .szamla_letrehozas import (
     Beallitasok as LetrehozasBeallitasok,
+)
+from .szamla_letrehozas import (
     Elado as LetrehozasElado,
+)
+from .szamla_letrehozas import (
     Fejlec as LetrehozasFejlec,
+)
+from .szamla_letrehozas import (
     Fuvarlevel,
     Mpl,
     Ppp,
     Sprinter,
+    SzamlaLetrehozas,
     SzamlaNyelve,
     TetelFokonyv,
-    Tetel as LetrehozasTetel,
-    Tetelek as LetrehozasTetelek,
     Transoflex,
     VevoFokonyv,
+)
+from .szamla_letrehozas import (
+    Tetel as LetrehozasTetel,
+)
+from .szamla_letrehozas import (
+    Tetelek as LetrehozasTetelek,
+)
+from .szamla_letrehozas import (
     Vevo as LetrehozasVevo,
-    SzamlaLetrehozas,
 )
 from .szamla_letrehozas_valasz import (
-    Szamlavalasz,
     SzamlaValasz,
+    Szamlavalasz,
 )
 from .szamla_sztorno import (
     Beallitasok as SztornoBeallitasok,
+)
+from .szamla_sztorno import (
     Elado as SztornoElado,
+)
+from .szamla_sztorno import (
     Fejlec as SztornoFejlec,
-    Vevo as SztornoVevo,
+)
+from .szamla_sztorno import (
     SzamlaSztorno,
+)
+from .szamla_sztorno import (
+    Vevo as SztornoVevo,
 )
 from .szamla_xml_lekeres import SzamlaXmlLekeres
 
