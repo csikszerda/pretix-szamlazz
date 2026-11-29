@@ -18,6 +18,8 @@ jobs:
       - name: Install system dependencies
         run: sudo apt update && sudo apt install gettext
       - name: Install pretix and the plugin
-        run: pip3 install "pretix==2026.4.*" pytest pytest-django lxml -e .
+        run: pip3 install "pretix==2026.4.*" pytest pytest-django lxml "django-stubs==5.2.*" "pyrefly==1.1.*" -e .
+      - name: Type check
+        run: pyrefly check
       - name: Run tests
         run: pytest

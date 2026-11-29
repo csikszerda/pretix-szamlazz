@@ -21,6 +21,7 @@ from pretix.control.signals import nav_event, order_info
 
 from . import invoicing
 from .models import SzamlazzDocument, SzamlazzOrder
+from .pretix_types import EventRequest
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +47,8 @@ class SzamlazzLogEntryType(OrderLogEntryType):
 
 
 @receiver(order_info, dispatch_uid="szamlazz_order_info")
-def szamlazz_order_info(sender, request, order: Order, **kwargs):
-    docs = list(order.szamlazz_documents.select_related("corrects").prefetch_related("corrections"))
+def szamlazz_order_info(sender, request: EventRequest, order: Order, **kwargs):
+    docs = list(SzamlazzDocument.objects.filter(order=order).select_related("corrects").prefetch_related("corrections"))
     state = SzamlazzOrder.objects.filter(order=order).first()
     can_retry = request.user.has_event_permission(request.organizer, request.event, "event.orders:write",
                                                   request=request)
@@ -62,7 +63,7 @@ def szamlazz_order_info(sender, request, order: Order, **kwargs):
 
 
 @receiver(nav_event, dispatch_uid="szamlazz_nav")
-def szamlazz_nav(sender, request=None, **kwargs):
+def szamlazz_nav(sender, request: EventRequest, **kwargs):
     if not request.user.has_event_permission(request.organizer, request.event, "event.orders:read", request=request):
         return []
     url = resolve(request.path_info)

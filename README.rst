@@ -65,7 +65,11 @@ The tests use a fake szamlazz.hu and run against an installed pretix::
 
     pytest
 
-With Nix, ``default.nix`` builds the plugin and runs the tests (``callPackage`` it from pretix's
+Type checking uses `pyrefly`_, which understands Django models (needs ``django-stubs``)::
+
+    pyrefly check
+
+With Nix, ``default.nix`` builds the plugin and runs the type check and the tests (``callPackage`` it from pretix's
 Python package set, e.g. ``pkgs.pretix.python.pkgs.callPackage ./default.nix {}``).
 
 The request types in ``pretix_szamlazz/szamlazz_types`` are generated from the XSDs in ``xsd/`` with
@@ -82,4 +86,5 @@ Copyright 2024 Patrick Chilton
 Released under the terms of the Apache License 2.0
 
 .. _pretix: https://github.com/pretix/pretix
+.. _pyrefly: https://pyrefly.org/
 .. _Számlázz.hu Számla Agent: https://docs.szamlazz.hu/agent

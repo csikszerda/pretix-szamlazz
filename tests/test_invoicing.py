@@ -160,6 +160,19 @@ def test_cancelled_order_gets_storno(fake, order):
     assert len(fake.requests) == n
 
 
+def test_order_without_email(fake, event, item):
+    # pretix allows orders without an email address, e.g. from the box office.
+    order = make_order(event, item, email=None)
+    assert sync(order) == invoicing.DONE
+    order.status = Order.STATUS_CANCELED
+    order.save()
+    assert sync(order) == invoicing.DONE
+    invoice, storno = docs(order)
+    assert invoice.state == storno.state == Doc.STATE_ISSUED
+    assert invoice.email == storno.email == ""
+    assert fake.invoices[0]["email"] is None
+
+
 def test_unpaid_order_is_not_invoiced(fake, event, item):
     order = make_order(event, item, status=Order.STATUS_PENDING)
     assert sync(order) == invoicing.DONE
@@ -290,7 +303,8 @@ def test_request_matches_szamlazz_schema(fake, order):
 def test_payment_issues_invoice(fake, event, item, django_capture_on_commit_callbacks):
     order = make_order(event, item, status=Order.STATUS_PENDING)
     with scopes_disabled():
-        payment = order.payments.create(amount=order.total, provider="manual", state=OrderPayment.PAYMENT_STATE_CREATED)
+        payment = OrderPayment.objects.create(order=order, amount=order.total, provider="manual",
+                                              state=OrderPayment.PAYMENT_STATE_CREATED)
     with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
         payment.confirm(send_mail=False)
     order.refresh_from_db()
@@ -305,7 +319,8 @@ def test_payment_goes_through_when_szamlazz_is_down(fake, event, item, django_ca
     order = make_order(event, item, status=Order.STATUS_PENDING)
     fake.lookups_unavailable = True
     with scopes_disabled():
-        payment = order.payments.create(amount=order.total, provider="manual", state=OrderPayment.PAYMENT_STATE_CREATED)
+        payment = OrderPayment.objects.create(order=order, amount=order.total, provider="manual",
+                                              state=OrderPayment.PAYMENT_STATE_CREATED)
     with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
         payment.confirm(send_mail=False)
     order.refresh_from_db()

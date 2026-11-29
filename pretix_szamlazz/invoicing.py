@@ -16,14 +16,13 @@ from decimal import Decimal
 from textwrap import dedent
 from typing import Optional, Union
 
-from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError, transaction
 from django.utils.timezone import now
 from django_scopes import scopes_disabled
 from i18nfield.strings import LazyI18nString
 from xsdata.models.datatype import XmlDate
 
-from pretix.base.models import Order
+from pretix.base.models import InvoiceAddress, Order
 
 from . import szamlazz
 from .models import SzamlazzDocument as Doc, SzamlazzOrder
@@ -118,10 +117,12 @@ def xml_date(d: datetime.datetime) -> XmlDate:
 
 
 def invoice_request(order: Order, doc: Doc) -> L.SzamlaLetrehozas:
-    try:
-        address = order.invoice_address
-    except ObjectDoesNotExist:
+    address = InvoiceAddress.objects.filter(order=order).first()
+    if address is None:
         raise CannotInvoice("The order has no invoice address.")
+    if doc.lines is None:
+        raise CannotInvoice("The invoice has no lines.")  # only imported invoices have none, and they're never sent
+    lines = doc.lines
     today = xml_date(now())
     comment = PAID_COMMENT
     if address.internal_reference:
@@ -174,7 +175,8 @@ def invoice_request(order: Order, doc: Doc) -> L.SzamlaLetrehozas:
             email=order.email,
             adoszam=address.custom_field if address.company else None,
             adoszam_eu=address.vat_id if address.company else None,
-            orszag=address.country.name if address.country else None,
+            # CountryField returns a Country object; pyrefly takes it for a str.
+            orszag=address.country.name if address.country else None,  # pyrefly: ignore[missing-attribute]
             telefonszam=str(order.phone) if order.phone else None,
             send_email=True,
         ),
@@ -190,7 +192,7 @@ def invoice_request(order: Order, doc: Doc) -> L.SzamlaLetrehozas:
                 afa_ertek=0,
                 brutto_ertek=float(line["price"]),
             )
-            for line in doc.lines
+            for line in lines
         ]),
     )
 
@@ -204,7 +206,7 @@ def storno_request(order: Order, doc: Doc) -> S.SzamlaSztorno:
             valasz_verzio=2,  # XML response
         ),
         fejlec=S.Fejlec(
-            szamlaszam=doc.corrects.number,
+            szamlaszam=doc.corrected.number,
             kelt_datum=xml_date(now()),
         ),
         elado=S.Elado(
@@ -245,7 +247,7 @@ def _plan(order_id: int) -> Step:
     """Decide the next step. Runs inside a transaction holding the order's lock."""
     state = _lock(order_id)
     order = Order.objects.select_related("event").get(pk=order_id)
-    docs = list(order.szamlazz_documents.prefetch_related("corrections"))
+    docs = list(Doc.objects.filter(order=order).prefetch_related("corrections"))
 
     sending = [d for d in docs if d.state == Doc.STATE_SENDING]
     if sending:
@@ -277,7 +279,7 @@ def _plan(order_id: int) -> Step:
     if current is None:
         if wanted is None:
             return Step(DONE)
-        doc = Doc(order=order, kind=Doc.KIND_INVOICE, reference=next_reference(order, docs), email=order.email,
+        doc = Doc(order=order, kind=Doc.KIND_INVOICE, reference=next_reference(order, docs), email=order.email or "",
                   amount=order.total)
         if isinstance(wanted, CannotInvoice):
             doc.state = Doc.STATE_FAILED
@@ -305,7 +307,7 @@ def _plan(order_id: int) -> Step:
         if current.lines != wanted:
             current.lines = wanted
             current.amount = order.total
-            current.email = order.email
+            current.email = order.email or ""
             current.state = Doc.STATE_PENDING
             current.error = ""
             current.save(update_fields=["lines", "amount", "email", "state", "error"])
@@ -318,7 +320,7 @@ def _plan(order_id: int) -> Step:
             # Imported invoice for an order we can't invoice ourselves: leave it alone.
             return Step(DONE)
         storno = Doc.objects.create(order=order, kind=Doc.KIND_STORNO, corrects=current, reference=current.reference,
-                                    email=order.email, amount=-current.amount if current.amount is not None else None)
+                                    email=order.email or "", amount=-current.amount if current.amount is not None else None)
         return Step("send", _mark_sending(storno))
 
     return Step(DONE)
@@ -364,7 +366,7 @@ def _send(doc: Doc) -> Optional[str]:
 def _log_issued(order: Order, doc: Doc, number: str):
     data = {"number": number, "email": doc.email}
     if doc.kind == Doc.KIND_STORNO:
-        data["corrects"] = doc.corrects.number
+        data["corrects"] = doc.corrected.number
     order.log_action(f"pretix_szamlazz.{doc.kind}.issued", data=data)
 
 
@@ -377,18 +379,18 @@ def _resolve(doc: Doc) -> Optional[str]:
             if found and found.type == "SS":
                 # The invoice exists but someone already reversed it on szamlazz.hu.
                 found.number, found.reversed = found.referenced_number, True
-            storno_number = None
+            storno_number = ""
         else:
-            found = szamlazz.find_invoice(number=doc.corrects.number)
+            found = szamlazz.find_invoice(number=doc.corrected.number)
             if found is None:
                 if _finish(doc, state=Doc.STATE_FAILED,
-                           error=f"Invoice {doc.corrects.number} doesn't exist on szamlazz.hu."):
+                           error=f"Invoice {doc.corrected.number} doesn't exist on szamlazz.hu."):
                     order.log_action("pretix_szamlazz.storno.failed", data={"error": "invoice not found"})
                 return STUCK
             storno_number = ""
             if found.reversed:
                 latest = szamlazz.find_invoice(order_number=doc.reference)
-                if latest and latest.type == "SS" and latest.referenced_number == doc.corrects.number:
+                if latest and latest.type == "SS" and latest.referenced_number == doc.corrected.number:
                     storno_number = latest.number
     except (szamlazz.SzamlazzUnavailable, szamlazz.SzamlazzError) as e:
         logger.warning("Checking szamlazz.hu for order %s failed: %s", order.code, e)
@@ -399,7 +401,7 @@ def _resolve(doc: Doc) -> Optional[str]:
         if _finish(doc, state=Doc.STATE_ISSUED, number=found.number, issued=now(), error="",
                    amount=found.gross if found.gross is not None else doc.amount):
             _log_issued(order, doc, found.number)
-    elif doc.kind == Doc.KIND_STORNO and found.reversed:
+    elif doc.kind == Doc.KIND_STORNO and found and found.reversed:
         if _finish(doc, state=Doc.STATE_ISSUED, number=storno_number, issued=now(), error=""):
             _log_issued(order, doc, storno_number)
     else:
@@ -421,7 +423,7 @@ def _adopt(order_id: int) -> Optional[str]:
         return STUCK
     with transaction.atomic():
         state = _lock(order_id)
-        if state.checked_existing or order.szamlazz_documents.exists():
+        if state.checked_existing or Doc.objects.filter(order=order).exists():
             return None
         if found:
             import_found(order, found)
@@ -435,7 +437,7 @@ def import_found(order: Order, found: szamlazz.FoundInvoice):
     issued = None
     if found.issue_date:
         issued = datetime.datetime.fromisoformat(found.issue_date).replace(tzinfo=BUDAPEST)
-    common = dict(order=order, reference=order.code, state=Doc.STATE_ISSUED, email=found.email or order.email,
+    common = dict(order=order, reference=order.code, state=Doc.STATE_ISSUED, email=found.email or order.email or "",
                   imported=True, issued=issued)
     if found.type == "SS":
         invoice = Doc.objects.create(kind=Doc.KIND_INVOICE, number=found.referenced_number,
@@ -455,10 +457,9 @@ def sync(order_id: int) -> str:
     for _ in range(10):
         with transaction.atomic():
             step = _plan(order_id)
-        if step.action == "send":
-            result = _send(step.doc)
-        elif step.action == "resolve":
-            result = _resolve(step.doc)
+        if step.action in ("send", "resolve"):
+            assert step.doc is not None, "a send or resolve step always has a document"
+            result = (_send if step.action == "send" else _resolve)(step.doc)
         elif step.action == "adopt":
             result = _adopt(order_id)
         elif step.action == "again":

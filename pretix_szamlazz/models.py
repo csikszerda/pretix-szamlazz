@@ -1,7 +1,12 @@
+from typing import TYPE_CHECKING
+
 from django.db import models
 from django.utils.translation import gettext_lazy as _, pgettext_lazy
 from django_scopes import ScopedManager
 from pretix.base.models import Order
+
+if TYPE_CHECKING:
+    from django.db.models.fields.related_descriptors import RelatedManager
 
 
 class SzamlazzOrder(models.Model):
@@ -78,6 +83,9 @@ class SzamlazzDocument(models.Model):
 
     objects = ScopedManager(organizer="order__event__organizer")
 
+    if TYPE_CHECKING:
+        corrections: RelatedManager["SzamlazzDocument"]  # the reverse side of `corrects`
+
     class Meta:
         ordering = ("id",)
 
@@ -85,5 +93,12 @@ class SzamlazzDocument(models.Model):
         return self.number or f"{self.get_kind_display()} #{self.pk}"
 
     @property
-    def is_reversed(self):
+    def corrected(self) -> "SzamlazzDocument":
+        """The invoice a storno invoice reverses."""
+        if self.corrects is None:
+            raise ValueError(f"{self.get_kind_display()} #{self.pk} doesn't correct an invoice.")
+        return self.corrects
+
+    @property
+    def is_reversed(self) -> bool:
         return any(c.state == self.STATE_ISSUED for c in self.corrections.all())

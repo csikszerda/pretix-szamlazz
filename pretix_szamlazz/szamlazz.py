@@ -138,7 +138,7 @@ def reverse_invoice(request: SzamlaSztorno) -> Issued:
     return _issued(_post("action-szamla_agent_st", request))
 
 
-def find_invoice(*, number: str = None, order_number: str = None) -> Optional[FoundInvoice]:
+def find_invoice(*, number: Optional[str] = None, order_number: Optional[str] = None) -> Optional[FoundInvoice]:
     """Look an invoice up by its number or by the order number it was issued with. None if there is none."""
     try:
         response = _post("action-szamla_agent_xml", SzamlaXmlLekeres(

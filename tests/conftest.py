@@ -1,6 +1,7 @@
 import datetime
 import xml.etree.ElementTree as ET
 from decimal import Decimal
+from typing import Optional
 
 import pytest
 import requests
@@ -17,7 +18,7 @@ NS_LOOKUP = "{http://www.szamlazz.hu/xmlszamlaxml}"
 
 
 class FakeResponse:
-    def __init__(self, body: str = "", headers: dict = None, status: int = 200):
+    def __init__(self, body: str = "", headers: Optional[dict] = None, status: int = 200):
         self.content = body.encode()
         self.text = body
         self.headers = headers or {}
@@ -53,7 +54,7 @@ class FakeSzamlazz:
 
     def post(self, url, files=None, timeout=None):
         assert url == "https://www.szamlazz.hu/szamla/"
-        assert timeout
+        assert timeout and files
         ((action, body),) = files.items()
         root = ET.fromstring(body)
         self.requests.append((action, root))
@@ -155,10 +156,11 @@ def item(event):
         return Item.objects.create(event=event, name="Jegy", default_price=Decimal("3000"))
 
 
-def make_order(event, item, prices=(Decimal("3000"),), status=Order.STATUS_PAID, code="ABC12", testmode=False):
+def make_order(event, item, prices=(Decimal("3000"),), status=Order.STATUS_PAID, code="ABC12", testmode=False,
+               email: Optional[str] = "vevo@example.com"):
     with scopes_disabled():
         order = Order.objects.create(
-            code=code, event=event, email="vevo@example.com", status=status, testmode=testmode,
+            code=code, event=event, email=email, status=status, testmode=testmode,
             datetime=now(), expires=now() + datetime.timedelta(days=1), total=sum(prices, Decimal("0")),
             locale="en", sales_channel=event.organizer.sales_channels.get(identifier="web"),
         )
@@ -177,7 +179,9 @@ def order(event, item):
 @pytest.fixture
 def admin(event):
     with scopes_disabled():
-        user = User.objects.create_user("admin@example.com", "admin")
+        user = User(email="admin@example.com")
+        user.set_password("admin")
+        user.save()
         team = Team.objects.create(organizer=event.organizer, all_event_permissions=True,
                                    all_organizer_permissions=True, all_events=True)
         team.members.add(user)

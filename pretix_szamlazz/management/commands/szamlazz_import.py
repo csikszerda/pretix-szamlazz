@@ -7,7 +7,7 @@ from django_scopes import scopes_disabled
 from pretix.base.models import Event, Order
 
 from ... import invoicing, szamlazz
-from ...models import SzamlazzOrder
+from ...models import SzamlazzDocument, SzamlazzOrder
 
 
 class Command(BaseCommand):
@@ -61,7 +61,7 @@ class Command(BaseCommand):
                         continue
                     with transaction.atomic():
                         state = invoicing._lock(order.pk)
-                        if state.checked_existing or order.szamlazz_documents.exists():
+                        if state.checked_existing or SzamlazzDocument.objects.filter(order=order).exists():
                             continue
                         if found:
                             invoicing.import_found(order, found)

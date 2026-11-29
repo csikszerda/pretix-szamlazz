@@ -43,8 +43,11 @@ version = {attr = "pretix_szamlazz.__version__"}
 include = ["pretix*"]
 namespaces = false
 
-[tool.basedpyright]
-reportUnknownMemberType = false
+[tool.pyrefly]
+project-includes = ["pretix_szamlazz", "tests"]
+# Generated from szamlazz.hu's XSD schemas, and by Django.
+project-excludes = ["pretix_szamlazz/szamlazz_types/**", "**/migrations/**"]
+
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "pretix.testutils.settings"
 testpaths = ["tests"]

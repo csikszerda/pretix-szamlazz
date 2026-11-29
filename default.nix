@@ -8,6 +8,8 @@
 , pytestCheckHook
 , pytest-django
 , lxml
+, django-stubs
+, pyrefly
 }:
 
 buildPythonPackage rec {
@@ -48,10 +50,13 @@ buildPythonPackage rec {
     pytestCheckHook
     pytest-django
     lxml
+    django-stubs
+    pyrefly
   ];
 
   preCheck = ''
     export HOME=$(mktemp -d)
+    pyrefly check --python-interpreter-path "$(command -v python3)"
   '';
 
   pythonImportsCheck = [

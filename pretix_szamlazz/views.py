@@ -13,11 +13,13 @@ from pretix.control.permissions import EventPermissionRequiredMixin
 
 from . import invoicing
 from .models import SzamlazzDocument, SzamlazzOrder
+from .pretix_types import EventRequest
 
 
 class DocumentListView(EventPermissionRequiredMixin, ListView):
     """All szamlazz.hu invoices and storno invoices of the event, newest first."""
 
+    request: EventRequest  # pyrefly: ignore[bad-override-mutable-attribute]
     template_name = "pretix_szamlazz/documents.html"
     permission = "event.orders:read"
     context_object_name = "docs"
@@ -61,13 +63,13 @@ class SyncView(EventPermissionRequiredMixin, View):
 
     permission = "event.orders:write"
 
-    def post(self, request, *args, **kwargs):
+    def post(self, request: EventRequest, *args, **kwargs):
         try:
             order = Order.objects.get(event=request.event, code=kwargs["code"])
         except Order.DoesNotExist:
             raise Http404()
         with transaction.atomic():
-            order.szamlazz_documents.filter(state=SzamlazzDocument.STATE_FAILED).update(
+            SzamlazzDocument.objects.filter(order=order, state=SzamlazzDocument.STATE_FAILED).update(
                 state=SzamlazzDocument.STATE_PENDING, error="")
             SzamlazzOrder.objects.filter(order=order).update(last_error="")
             invoicing.request_sync(order)
