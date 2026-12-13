@@ -1,6 +1,6 @@
 #!/bin/sh
 COMPONENTS=pretix/pretix-plugin-pretix-szamlazz
-DIR=pretix_szamlazz/locale
+DIR=pretix_szamlazz2/locale
 # Renerates .po files used for translating the plugin
 set -e
 set -x

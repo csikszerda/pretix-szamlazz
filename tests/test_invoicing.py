@@ -11,9 +11,9 @@ from lxml import etree
 from xsdata.formats.dataclass.context import XmlContext
 from xsdata.formats.dataclass.serializers import XmlSerializer
 
-from pretix.base.models import Order, OrderPayment
-from pretix_szamlazz import invoicing
-from pretix_szamlazz.models import SzamlazzDocument as Doc, SzamlazzOrder
+from pretix.base.models import Event, Order, OrderPayment
+from pretix_szamlazz2 import invoicing
+from pretix_szamlazz2.models import SzamlazzDocument as Doc, SzamlazzOrder
 
 from .conftest import make_order
 
@@ -61,7 +61,7 @@ def test_paid_order_is_invoiced(fake, order):
     assert invoice["lines"] == ["Jegy"]
     # It first checked whether szamlazz.hu already had an invoice for the order.
     assert fake.requests[0][0] == "action-szamla_agent_xml"
-    assert "pretix_szamlazz.invoice.issued" in log_actions(order)
+    assert "pretix_szamlazz2.invoice.issued" in log_actions(order)
 
 
 def test_sync_is_idempotent(fake, order):
@@ -129,7 +129,7 @@ def test_rejected_invoice_waits_for_a_person(fake, order):
     [doc] = docs(order)
     assert doc.state == Doc.STATE_FAILED
     assert doc.error == "57: Hibás XML"
-    assert "pretix_szamlazz.invoice.failed" in log_actions(order)
+    assert "pretix_szamlazz2.invoice.failed" in log_actions(order)
 
     n = len(fake.requests)
     assert sync(order) == invoicing.STUCK
@@ -154,7 +154,7 @@ def test_cancelled_order_gets_storno(fake, order):
     assert storno.number == fake.stornos[0]["number"]
     assert fake.stornos[0]["ref"] == invoice.number
     assert invoice.is_reversed
-    assert "pretix_szamlazz.storno.issued" in log_actions(order)
+    assert "pretix_szamlazz2.storno.issued" in log_actions(order)
     n = len(fake.requests)
     assert sync(order) == invoicing.DONE
     assert len(fake.requests) == n
@@ -219,7 +219,7 @@ def test_existing_invoice_is_adopted(fake, order):
     assert doc.imported and doc.number == "E-OLD-1" and doc.state == Doc.STATE_ISSUED
     assert doc.lines is None
     assert creates(fake) == []
-    assert "pretix_szamlazz.invoice.imported" in log_actions(order)
+    assert "pretix_szamlazz2.invoice.imported" in log_actions(order)
 
 
 def test_existing_invoice_with_wrong_total_is_reissued(fake, order):
@@ -368,22 +368,100 @@ def test_retry_button(client, admin, fake, order, django_capture_on_commit_callb
         response = client.post("/control/event/csikszerda/popup/szamlazz/sync/ABC12/")
     assert response.status_code == 302
     assert docs(order)[0].state == Doc.STATE_ISSUED
-    assert "pretix_szamlazz.retry" in log_actions(order)
+    assert "pretix_szamlazz2.retry" in log_actions(order)
 
 
-def test_import_command(fake, event, item, capsys):
+def backdate(order, days=30):
+    with scopes_disabled():
+        Order.objects.filter(pk=order.pk).update(datetime=now() - datetime.timedelta(days=days))
+    order.refresh_from_db()
+
+
+def test_installing_records_when(event):
+    since = event.settings.get(invoicing.SINCE_SETTING, as_type=datetime.datetime)
+    assert since is not None and since <= now()
+    # Turning it off and on again keeps the first time.
+    with scopes_disabled():
+        event.disable_plugin("pretix_szamlazz2")
+        event.enable_plugin("pretix_szamlazz2")
+        event.save()
+    event.settings.flush()
+    assert event.settings.get(invoicing.SINCE_SETTING, as_type=datetime.datetime) == since
+
+
+def test_older_orders_are_left_alone(fake, event, item, django_capture_on_commit_callbacks):
+    from pretix.base.services.orders import cancel_order
+
+    paid = make_order(event, item, code="OLDPD")
+    pending = make_order(event, item, code="OLDPN", status=Order.STATUS_PENDING)
+    backdate(paid)
+    backdate(pending)
+    with scopes_disabled():
+        payment = OrderPayment.objects.create(order=pending, amount=pending.total, provider="manual",
+                                              state=OrderPayment.PAYMENT_STATE_CREATED)
+    with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
+        payment.confirm(send_mail=False)
+        cancel_order(paid.pk, send_mail=False)
+    for order in (paid, pending):
+        with scopes_disabled():
+            assert not SzamlazzOrder.objects.filter(order=order).exists()  # nothing was queued
+        assert sync(order) == invoicing.DONE  # and a job that runs anyway does nothing
+        assert docs(order) == []
+    assert fake.requests == []
+
+
+def test_nothing_happens_while_the_old_plugin_is_enabled(fake, event, item, django_capture_on_commit_callbacks):
+    # Set directly, so the old plugin's own handlers (which talk to the real szamlazz.hu) aren't involved.
+    with scopes_disabled():
+        Event.objects.filter(pk=event.pk).update(plugins="pretix_szamlazz,pretix_szamlazz2")
+    event.refresh_from_db()
     order = make_order(event, item)
-    make_order(event, item, code="NOINV")
-    fake.docs.append(dict(number="E-OLD-1", type="SZ", ref="", order_number="ABC12", reversed=False,
-                          gross=Decimal("3000"), email="vevo@example.com"))
-    call_command("szamlazz_import", "--delay", "0")
-    out = capsys.readouterr().out
-    assert "NOINV: paid, but has no valid invoice" in out
-    [doc] = docs(order)
-    assert doc.imported and doc.number == "E-OLD-1"
-    assert creates(fake) == []
+    with django_capture_on_commit_callbacks(execute=True):
+        invoicing.request_sync(order)
+    assert sync(order) == invoicing.DONE
+    assert docs(order) == []
+    assert fake.requests == []
+
+
+def test_documents_page_ignores_older_orders(client, admin, fake, event, item):
+    backdate(make_order(event, item, code="OLD01"))
+    make_order(event, item, code="NEW01")
+    client.login(email="admin@example.com", password="admin")
+    page = client.get("/control/event/csikszerda/popup/szamlazz/").content.decode()
+    assert "NEW01" in page
+    assert "OLD01" not in page
+
+
+def test_waits_for_an_agent_key(fake, event, order):
+    event.settings.delete(invoicing.KEY_SETTING)
+    assert sync(order) == invoicing.WAIT
+    assert fake.requests == []
+    with scopes_disabled():
+        assert SzamlazzOrder.objects.get(order=order).last_error == invoicing.NO_KEY
+    event.settings.set(invoicing.KEY_SETTING, "new-key")
+    assert sync(order) == invoicing.DONE
+    assert docs(order)[0].state == Doc.STATE_ISSUED
+    keys = {el.text for _, root in fake.requests for el in root.iter() if el.tag.endswith("szamlaagentkulcs")}
+    assert keys == {"new-key"}
+    with scopes_disabled():
+        assert SzamlazzOrder.objects.get(order=order).last_error == ""
+
+
+def test_settings_page_stores_the_key(client, admin, event):
+    client.login(email="admin@example.com", password="admin")
+    url = "/control/event/csikszerda/popup/szamlazz/settings/"
+    response = client.post(url, {"szamlazz2_agent_key": "secret-key"})
+    assert response.status_code == 302
+    event.settings.flush()
+    assert event.settings.get(invoicing.KEY_SETTING) == "secret-key"
+    page = client.get(url).content.decode()
+    assert "secret-key" not in page  # shown redacted
+    # Saving again without retyping it keeps the key.
+    client.post(url, {"szamlazz2_agent_key": "*****"})
+    event.settings.flush()
+    assert event.settings.get(invoicing.KEY_SETTING) == "secret-key"
 
 
 def test_migrations_match_models():
     with override_settings(MIGRATION_MODULES={}):
-        call_command("makemigrations", "pretix_szamlazz", "--check", "--dry-run")
+        call_command("makemigrations", "pretix_szamlazz2", "--check", "--dry-run")

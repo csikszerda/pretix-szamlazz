@@ -43,6 +43,38 @@ WAIT = "wait"  # try again later (szamlazz.hu unavailable, or another run is mid
 STUCK = "stuck"  # a document failed and needs a person to look at it
 
 
+# The plugin this one replaces. It stays enabled on the events it already invoiced.
+OLD_PLUGIN = "pretix_szamlazz"
+# Event setting: when this plugin was first enabled on the event (set by PluginApp.installed).
+SINCE_SETTING = "szamlazz2_since"
+# Event setting: the Számla Agent key of the szamlazz.hu account that issues the event's invoices.
+KEY_SETTING = "szamlazz2_agent_key"
+NO_KEY = "No Számla Agent key is set for this event (event settings → Számlázz.hu). Invoices will be issued once it is."
+
+
+def agent_key(event) -> str:
+    return event.settings.get(KEY_SETTING) or ""
+
+
+def not_handled(order: Order) -> Optional[str]:
+    """Why the plugin leaves this order alone, or None if it looks after the order.
+
+    It only touches orders placed after it was enabled on their event, and nothing on an event where the
+    old plugin is still enabled. So orders invoiced by the old plugin never get a storno, a new invoice or
+    an email from this one, whatever happens to them.
+    """
+    event = order.event
+    if OLD_PLUGIN in event.get_plugins():
+        return "The old Számlázz.hu plugin is also enabled on this event, so this one does nothing here."
+    since = event.settings.get(SINCE_SETTING, as_type=datetime.datetime)
+    if since is None:
+        return "The plugin doesn't know when it was enabled on this event; disable and enable it again."
+    if order.datetime < since:
+        return (f"The order was placed before the plugin was enabled on this event "
+                f"({since.astimezone(BUDAPEST):%Y-%m-%d %H:%M}), so it is left alone.")
+    return None
+
+
 class CannotInvoice(Exception):
     """The order can't be invoiced as it is (missing address, wrong currency, ...)."""
 
@@ -145,7 +177,7 @@ def invoice_request(order: Order, doc: Doc) -> L.SzamlaLetrehozas:
         """
     return L.SzamlaLetrehozas(
         beallitasok=L.Beallitasok(
-            szamlaagentkulcs=szamlazz.agent_key(),
+            szamlaagentkulcs=agent_key(order.event),
             eszamla=True,
             valasz_verzio=2,  # XML response
             szamla_letoltes=False,
@@ -200,7 +232,7 @@ def invoice_request(order: Order, doc: Doc) -> L.SzamlaLetrehozas:
 def storno_request(order: Order, doc: Doc) -> S.SzamlaSztorno:
     return S.SzamlaSztorno(
         beallitasok=S.Beallitasok(
-            szamlaagentkulcs=szamlazz.agent_key(),
+            szamlaagentkulcs=agent_key(order.event),
             eszamla=True,
             szamla_letoltes=False,
             valasz_verzio=2,  # XML response
@@ -247,6 +279,15 @@ def _plan(order_id: int) -> Step:
     """Decide the next step. Runs inside a transaction holding the order's lock."""
     state = _lock(order_id)
     order = Order.objects.select_related("event").get(pk=order_id)
+    if not_handled(order):
+        return Step(DONE)
+    if not agent_key(order.event):
+        # Nothing can be sent or looked up. Keep the order waiting: the retries and the periodic task
+        # pick it up once a key is set.
+        if state.last_error != NO_KEY:
+            state.last_error = NO_KEY
+            state.save(update_fields=["last_error"])
+        return Step(WAIT)
     docs = list(Doc.objects.filter(order=order).prefetch_related("corrections"))
 
     sending = [d for d in docs if d.state == Doc.STATE_SENDING]
@@ -285,7 +326,7 @@ def _plan(order_id: int) -> Step:
             doc.state = Doc.STATE_FAILED
             doc.error = str(wanted)
             doc.save()
-            order.log_action("pretix_szamlazz.invoice.failed", data={"error": doc.error})
+            order.log_action("pretix_szamlazz2.invoice.failed", data={"error": doc.error})
             return Step(STUCK)
         doc.lines = wanted
         doc.save()
@@ -302,7 +343,7 @@ def _plan(order_id: int) -> Step:
                 current.state = Doc.STATE_FAILED
                 current.error = str(wanted)
                 current.save(update_fields=["state", "error"])
-                order.log_action("pretix_szamlazz.invoice.failed", data={"error": current.error})
+                order.log_action("pretix_szamlazz2.invoice.failed", data={"error": current.error})
             return Step(STUCK)
         if current.lines != wanted:
             current.lines = wanted
@@ -348,7 +389,7 @@ def _send(doc: Doc) -> Optional[str]:
             result = szamlazz.reverse_invoice(storno_request(order, doc))
     except (CannotInvoice, szamlazz.SzamlazzError) as e:
         if _finish(doc, state=Doc.STATE_FAILED, error=str(e)):
-            order.log_action(f"pretix_szamlazz.{doc.kind}.failed", data={"error": str(e)})
+            order.log_action(f"pretix_szamlazz2.{doc.kind}.failed", data={"error": str(e)})
         return STUCK
     except szamlazz.SzamlazzUnavailable as e:
         # The outcome is unknown. The document stays "sending" and is checked on the next run.
@@ -367,7 +408,7 @@ def _log_issued(order: Order, doc: Doc, number: str):
     data = {"number": number, "email": doc.email}
     if doc.kind == Doc.KIND_STORNO:
         data["corrects"] = doc.corrected.number
-    order.log_action(f"pretix_szamlazz.{doc.kind}.issued", data=data)
+    order.log_action(f"pretix_szamlazz2.{doc.kind}.issued", data=data)
 
 
 def _resolve(doc: Doc) -> Optional[str]:
@@ -375,21 +416,21 @@ def _resolve(doc: Doc) -> Optional[str]:
     order = doc.order
     try:
         if doc.kind == Doc.KIND_INVOICE:
-            found = szamlazz.find_invoice(order_number=doc.reference)
+            found = szamlazz.find_invoice(agent_key(order.event), order_number=doc.reference)
             if found and found.type == "SS":
                 # The invoice exists but someone already reversed it on szamlazz.hu.
                 found.number, found.reversed = found.referenced_number, True
             storno_number = ""
         else:
-            found = szamlazz.find_invoice(number=doc.corrected.number)
+            found = szamlazz.find_invoice(agent_key(order.event), number=doc.corrected.number)
             if found is None:
                 if _finish(doc, state=Doc.STATE_FAILED,
                            error=f"Invoice {doc.corrected.number} doesn't exist on szamlazz.hu."):
-                    order.log_action("pretix_szamlazz.storno.failed", data={"error": "invoice not found"})
+                    order.log_action("pretix_szamlazz2.storno.failed", data={"error": "invoice not found"})
                 return STUCK
             storno_number = ""
             if found.reversed:
-                latest = szamlazz.find_invoice(order_number=doc.reference)
+                latest = szamlazz.find_invoice(agent_key(order.event), order_number=doc.reference)
                 if latest and latest.type == "SS" and latest.referenced_number == doc.corrected.number:
                     storno_number = latest.number
     except (szamlazz.SzamlazzUnavailable, szamlazz.SzamlazzError) as e:
@@ -414,7 +455,7 @@ def _adopt(order_id: int) -> Optional[str]:
     """Link invoices that szamlazz.hu already has for the order (issued before records were kept)."""
     order = Order.objects.get(pk=order_id)
     try:
-        found = szamlazz.find_invoice(order_number=order.code)
+        found = szamlazz.find_invoice(agent_key(order.event), order_number=order.code)
     except szamlazz.SzamlazzUnavailable as e:
         SzamlazzOrder.objects.filter(order_id=order_id).update(last_error=f"Checking szamlazz.hu failed: {e}")
         return WAIT
@@ -448,7 +489,7 @@ def import_found(order: Order, found: szamlazz.FoundInvoice):
         if found.reversed:
             Doc.objects.create(kind=Doc.KIND_STORNO, corrects=invoice, number="",
                                amount=-found.gross if found.gross is not None else None, **common)
-    order.log_action("pretix_szamlazz.invoice.imported", data={"number": invoice.number})
+    order.log_action("pretix_szamlazz2.invoice.imported", data={"number": invoice.number})
 
 
 def sync(order_id: int) -> str:
@@ -495,6 +536,8 @@ def request_sync(order: Order):
     """
     from .tasks import enqueue
 
+    if not_handled(order):
+        return
     try:
         with transaction.atomic(), scopes_disabled():
             SzamlazzOrder.objects.update_or_create(order=order, defaults={"needs_sync": True, "sync_requested": now()})

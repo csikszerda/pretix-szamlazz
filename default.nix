@@ -23,6 +23,7 @@ buildPythonPackage rec {
     fileset = lib.fileset.difference
       (lib.fileset.unions [
         ./pretix_szamlazz
+        ./pretix_szamlazz2
         ./tests
         ./xsd
         ./pyproject.toml
@@ -61,5 +62,6 @@ buildPythonPackage rec {
 
   pythonImportsCheck = [
     "pretix_szamlazz"
+    "pretix_szamlazz2"
   ];
 }

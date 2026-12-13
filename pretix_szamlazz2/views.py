@@ -1,3 +1,5 @@
+import datetime
+
 from django.contrib import messages
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef
@@ -8,8 +10,10 @@ from django.utils.translation import gettext_lazy as _
 from django.views import View
 from django.views.generic import ListView
 
-from pretix.base.models import Order
+from pretix.base.forms import SecretKeySettingsField, SettingsForm
+from pretix.base.models import Event, Order
 from pretix.control.permissions import EventPermissionRequiredMixin
+from pretix.control.views.event import EventSettingsFormView, EventSettingsViewMixin
 
 from . import invoicing
 from .models import SzamlazzDocument, SzamlazzOrder
@@ -20,7 +24,7 @@ class DocumentListView(EventPermissionRequiredMixin, ListView):
     """All szamlazz.hu invoices and storno invoices of the event, newest first."""
 
     request: EventRequest  # pyrefly: ignore[bad-override-mutable-attribute]
-    template_name = "pretix_szamlazz/documents.html"
+    template_name = "pretix_szamlazz2/documents.html"
     permission = "event.orders:read"
     context_object_name = "docs"
     paginate_by = 50
@@ -47,11 +51,14 @@ class DocumentListView(EventPermissionRequiredMixin, ListView):
             order=OuterRef("pk"), kind=SzamlazzDocument.KIND_INVOICE,
             state__in=(SzamlazzDocument.STATE_ISSUED, SzamlazzDocument.STATE_PENDING, SzamlazzDocument.STATE_SENDING),
         )
-        ctx["missing"] = list(Order.objects
-                              .filter(event=event, status=Order.STATUS_PAID, testmode=False, total__gt=0)
-                              .exclude(Exists(has_invoice))
-                              .order_by("datetime")
-                              .values_list("code", flat=True)[:200])
+        since = event.settings.get(invoicing.SINCE_SETTING, as_type=datetime.datetime)
+        ctx["old_plugin_enabled"] = invoicing.OLD_PLUGIN in event.get_plugins()
+        ctx["missing"] = [] if ctx["old_plugin_enabled"] or since is None else list(
+            Order.objects
+            .filter(event=event, status=Order.STATUS_PAID, testmode=False, total__gt=0, datetime__gte=since)
+            .exclude(Exists(has_invoice))
+            .order_by("datetime")
+            .values_list("code", flat=True)[:200])
         ctx["waiting"] = SzamlazzOrder.objects.filter(order__event=event, needs_sync=True).count()
         ctx["can_retry"] = self.request.user.has_event_permission(
             self.request.organizer, event, "event.orders:write", request=self.request)
@@ -73,11 +80,32 @@ class SyncView(EventPermissionRequiredMixin, View):
                 state=SzamlazzDocument.STATE_PENDING, error="")
             SzamlazzOrder.objects.filter(order=order).update(last_error="")
             invoicing.request_sync(order)
-            order.log_action("pretix_szamlazz.retry", user=request.user)
+            order.log_action("pretix_szamlazz2.retry", user=request.user)
         messages.success(request, _("The order's szamlazz.hu invoices are being updated. Reload the page in a "
                                     "moment to see the result."))
         if request.POST.get("next") == "documents":
-            return redirect(reverse("plugins:pretix_szamlazz:documents", kwargs={
+            return redirect(reverse("plugins:pretix_szamlazz2:documents", kwargs={
                 "organizer": request.organizer.slug, "event": request.event.slug}))
         return redirect(reverse("control:event.order", kwargs={
             "organizer": request.organizer.slug, "event": request.event.slug, "code": order.code}))
+
+
+class AgentKeyForm(SettingsForm):
+    szamlazz2_agent_key = SecretKeySettingsField(
+        label=_("Számla Agent key"),
+        help_text=_("From szamlazz.hu: Settings → Számla Agent keys. Invoices for this event are issued with "
+                    "this key, so on the account it belongs to. Copying the event copies the key too."),
+        required=False,
+    )
+
+
+class SettingsView(EventSettingsViewMixin, EventSettingsFormView):
+    request: EventRequest  # pyrefly: ignore[bad-override-mutable-attribute]
+    model = Event
+    form_class = AgentKeyForm
+    template_name = "pretix_szamlazz2/settings.html"
+    permission = "event.settings.general:write"
+
+    def get_success_url(self) -> str:
+        return reverse("plugins:pretix_szamlazz2:settings", kwargs={
+            "organizer": self.request.organizer.slug, "event": self.request.event.slug})

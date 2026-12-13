@@ -31,7 +31,7 @@ class Migration(migrations.Migration):
                 ('created', models.DateTimeField(auto_now_add=True)),
                 ('last_attempt', models.DateTimeField(blank=True, null=True)),
                 ('issued', models.DateTimeField(blank=True, null=True)),
-                ('corrects', models.ForeignKey(null=True, on_delete=django.db.models.deletion.CASCADE, related_name='corrections', to='pretix_szamlazz.szamlazzdocument')),
+                ('corrects', models.ForeignKey(null=True, on_delete=django.db.models.deletion.CASCADE, related_name='corrections', to='pretix_szamlazz2.szamlazzdocument')),
                 ('order', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='szamlazz_documents', to='pretixbase.order')),
             ],
             options={

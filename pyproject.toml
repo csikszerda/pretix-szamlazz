@@ -18,7 +18,9 @@ dependencies = [
 ]
 
 [project.entry-points."pretix.plugin"]
+# The original plugin, unchanged, for the events it already invoiced. Remove once they're over.
 pretix_szamlazz = "pretix_szamlazz:PretixPluginMeta"
+pretix_szamlazz2 = "pretix_szamlazz2:PretixPluginMeta"
 
 [project.entry-points."distutils.commands"]
 build = "pretix_plugin_build.build:CustomBuild"
@@ -37,16 +39,16 @@ repository = "https://github.com/csikszerda/pretix-szamlazz"
 include-package-data = true
 
 [tool.setuptools.dynamic]
-version = {attr = "pretix_szamlazz.__version__"}
+version = {attr = "pretix_szamlazz2.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["pretix*"]
 namespaces = false
 
 [tool.pyrefly]
-project-includes = ["pretix_szamlazz", "tests"]
+project-includes = ["pretix_szamlazz2", "tests"]
 # Generated from szamlazz.hu's XSD schemas, and by Django.
-project-excludes = ["pretix_szamlazz/szamlazz_types/**", "**/migrations/**"]
+project-excludes = ["pretix_szamlazz2/szamlazz_types/**", "**/migrations/**"]
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "pretix.testutils.settings"

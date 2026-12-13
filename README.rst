@@ -9,6 +9,13 @@ This plugin is only set up to do the basic invoicing for Csíkszerda: tax-exempt
 paid by card, with Csíkszerda's email texts. If you use it, make sure you adjust it to your needs!
 We take no responsibility for any problems if you use it.
 
+This package contains two pretix plugins:
+
+* ``pretix_szamlazz2`` ("Számlázz.hu invoices"): the current plugin, described below.
+* ``pretix_szamlazz`` ("Pretix Szamlazz.hu Plugin"): the original one, kept unchanged for the events it
+  already invoiced, so their orders are never touched by the new code. It will be removed once those
+  events no longer need it. Don't enable it on new events.
+
 What it does
 ------------
 
@@ -40,23 +47,22 @@ Where to see it
 Configuration
 -------------
 
-* Set the ``SZAMLA_AGENT_KEY`` environment variable for the pretix web and worker processes.
 * Enable the plugin for the event, and turn off pretix's own invoice generation.
+* Enter the event's Számla Agent key under event settings → Számlázz.hu. Until it is set, orders wait
+  (the order page says so) and are invoiced once it is. Copying an event copies the key.
 * The invoice settings (e-invoice, payment method, email texts, reply-to address) are in
-  ``pretix_szamlazz/invoicing.py``.
+  ``pretix_szamlazz2/invoicing.py``.
 
-Orders from before this version
--------------------------------
+Older orders and the original plugin
+------------------------------------
 
-Earlier versions didn't keep a record of the invoices they issued. When such an order changes, the
-plugin first looks it up on szamlazz.hu and links the invoice it finds, so it never issues a second
-one. To link them all up front (and get a report of orders whose invoices don't match), run::
+The plugin only handles orders placed after it was first enabled on their event. Orders from before
+that, such as those invoiced by the original plugin, never get an invoice, storno or email from it,
+whatever happens to them. It also does nothing on an event where the original plugin is still
+enabled, so the two can't both invoice an order. The order page says when an order is left alone.
 
-    pretix-manage szamlazz_import --dry-run   # only report
-    pretix-manage szamlazz_import             # record what was found
-
-This only reads from szamlazz.hu. Paid orders without an invoice are reported, not invoiced; use the
-button on the order page for those.
+Before issuing an invoice for an order it has no record of, the plugin asks szamlazz.hu whether one
+already exists for the order number, and links it instead of issuing a second one.
 
 Development
 -----------
@@ -72,10 +78,10 @@ Type checking uses `pyrefly`_, which understands Django models (needs ``django-s
 With Nix, ``default.nix`` builds the plugin and runs the type check and the tests (``callPackage`` it from pretix's
 Python package set, e.g. ``pkgs.pretix.python.pkgs.callPackage ./default.nix {}``).
 
-The request types in ``pretix_szamlazz/szamlazz_types`` are generated from the XSDs in ``xsd/`` with
+The request types in ``pretix_szamlazz2/szamlazz_types`` are generated from the XSDs in ``xsd/`` with
 ``make xsd-gen`` (needs ``xsdata[cli]``).
 
-Translations: ``django-admin makemessages -l hu`` in ``pretix_szamlazz``, then edit
+Translations: ``django-admin makemessages -l hu`` in ``pretix_szamlazz2``, then edit
 ``locale/hu/LC_MESSAGES/django.po``.
 
 License

@@ -134,8 +134,7 @@ class FakeSzamlazz:
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeSzamlazz()
-    monkeypatch.setattr("pretix_szamlazz.szamlazz.requests.post", fake.post)
-    monkeypatch.setenv("SZAMLA_AGENT_KEY", "test-agent-key")
+    monkeypatch.setattr("pretix_szamlazz2.szamlazz.requests.post", fake.post)
     return fake
 
 
@@ -143,11 +142,15 @@ def fake(monkeypatch):
 def event():
     with scopes_disabled():
         organizer = Organizer.objects.create(name="Csíkszerda", slug="csikszerda")
-        return Event.objects.create(
+        event = Event.objects.create(
             organizer=organizer, name="Popup", slug="popup", currency="HUF",
             date_from=datetime.datetime(2026, 10, 16, 19, 0, tzinfo=datetime.timezone.utc),
-            plugins="pretix_szamlazz",
         )
+        # As in the control panel: runs the plugin's installed() hook.
+        event.enable_plugin("pretix_szamlazz2")
+        event.save()
+        event.settings.set("szamlazz2_agent_key", "test-agent-key")
+        return event
 
 
 @pytest.fixture

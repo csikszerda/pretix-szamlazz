@@ -66,7 +66,7 @@
                     </td>
                     <td>{{ doc.number|default:"–" }}</td>
                     <td>
-                        {% include "pretix_szamlazz/_doc_state.html" %}
+                        {% include "pretix_szamlazz2/_doc_state.html" %}
                         {% if doc.error %}<br><small class="text-danger">{{ doc.error }}</small>{% endif %}
                     </td>
                     <td class="text-right">{% if doc.amount is not None %}{{ doc.amount|floatformat:"0g" }} Ft{% endif %}</td>
@@ -79,7 +79,7 @@
                             <a href="{{ doc.customer_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-default btn-xs"><span class="fa fa-external-link"></span> {% trans "Open" %}</a>
                         {% endif %}
                         {% if doc.state == "failed" and can_retry %}
-                            <form class="form-inline" style="display: inline" action="{% url "plugins:pretix_szamlazz:sync" organizer=request.organizer.slug event=request.event.slug code=doc.order.code %}" method="post">
+                            <form class="form-inline" style="display: inline" action="{% url "plugins:pretix_szamlazz2:sync" organizer=request.organizer.slug event=request.event.slug code=doc.order.code %}" method="post">
                                 {% csrf_token %}
                                 <input type="hidden" name="next" value="documents">
                                 <button type="submit" class="btn btn-primary btn-xs"><span class="fa fa-refresh"></span> {% trans "Retry" %}</button>

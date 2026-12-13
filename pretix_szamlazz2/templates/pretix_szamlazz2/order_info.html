@@ -4,6 +4,9 @@
         <h3 class="panel-title">Számlázz.hu</h3>
     </div>
     <div class="panel-body">
+        {% if not_handled %}
+            <p class="text-muted">{{ not_handled }}</p>
+        {% endif %}
         {% if state.last_error %}
             <div class="alert alert-danger">{{ state.last_error }}</div>
         {% endif %}
@@ -28,7 +31,7 @@
                             {% if doc.is_reversed %}<br><small class="text-muted">{% trans "reversed" %}</small>{% endif %}
                         </td>
                         <td>{{ doc.number|default:"–" }}</td>
-                        <td>{% include "pretix_szamlazz/_doc_state.html" %}</td>
+                        <td>{% include "pretix_szamlazz2/_doc_state.html" %}</td>
                         <td class="text-right">{% if doc.amount is not None %}{{ doc.amount|floatformat:"0g" }} Ft{% endif %}</td>
                         <td>
                             {% if doc.state == "issued" %}
@@ -66,7 +69,7 @@
             <p class="text-muted"><span class="fa fa-cog fa-spin"></span> {% trans "An update of this order's invoices is in progress." %}</p>
         {% endif %}
         {% if can_retry %}
-            <form action="{% url "plugins:pretix_szamlazz:sync" organizer=event.organizer.slug event=event.slug code=order.code %}" method="post">
+            <form action="{% url "plugins:pretix_szamlazz2:sync" organizer=event.organizer.slug event=event.slug code=order.code %}" method="post">
                 {% csrf_token %}
                 <button type="submit" class="btn {% if has_failed %}btn-primary{% else %}btn-default{% endif %} btn-sm">
                     <span class="fa fa-refresh"></span>

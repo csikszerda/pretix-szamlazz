@@ -84,144 +84,144 @@ msgstr "A már meglévő {number} számú szamlazz.hu számla a rendeléshez kap
 msgid "szamlazz.hu invoicing was retried."
 msgstr "A szamlazz.hu számlázás újrapróbálva."
 
-#: templates/pretix_szamlazz/documents.html:7
+#: templates/pretix_szamlazz2/documents.html:7
 msgid ""
 "Invoices and storno invoices issued on szamlazz.hu for this event's orders. "
 "Paid orders are invoiced automatically; cancelled or changed orders get a "
 "storno invoice and, if needed, a new invoice."
 msgstr "A rendezvény rendeléseihez a szamlazz.hu-n kiállított számlák és sztornó számlák. A kifizetett rendelések automatikusan kapnak számlát; a lemondott vagy módosított rendelések sztornó számlát, és ha kell, új számlát kapnak."
 
-#: templates/pretix_szamlazz/documents.html:14
+#: templates/pretix_szamlazz2/documents.html:14
 #, python-format
 msgid "%(n)s order is waiting for its invoices to be updated."
 msgid_plural "%(n)s orders are waiting for their invoices to be updated."
 msgstr[0] "%(n)s rendelés számlái frissítésre várnak."
 msgstr[1] "%(n)s rendelés számlái frissítésre várnak."
 
-#: templates/pretix_szamlazz/documents.html:20
+#: templates/pretix_szamlazz2/documents.html:20
 #, python-format
 msgid "%(n)s paid order has no szamlazz.hu invoice on record:"
 msgid_plural "%(n)s paid orders have no szamlazz.hu invoice on record:"
 msgstr[0] "%(n)s kifizetett rendeléshez nincs nyilvántartott szamlazz.hu számla:"
 msgstr[1] "%(n)s kifizetett rendeléshez nincs nyilvántartott szamlazz.hu számla:"
 
-#: templates/pretix_szamlazz/documents.html:32
+#: templates/pretix_szamlazz2/documents.html:32
 msgid ""
 "For orders from before invoices were recorded here, open the order and use "
 "the button in the Számlázz.hu box: it links the invoice if szamlazz.hu has "
 "one and issues one otherwise."
 msgstr "A nyilvántartás bevezetése előtti rendeléseknél nyisd meg a rendelést, és használd a Számlázz.hu doboz gombját: ha a szamlazz.hu-n van számla, a rendeléshez kapcsolja, ha nincs, kiállít egyet."
 
-#: templates/pretix_szamlazz/documents.html:40
+#: templates/pretix_szamlazz2/documents.html:40
 msgid "All"
 msgstr "Összes"
 
-#: templates/pretix_szamlazz/documents.html:49
+#: templates/pretix_szamlazz2/documents.html:49
 msgid "Order"
 msgstr "Rendelés"
 
-#: templates/pretix_szamlazz/documents.html:50
-#: templates/pretix_szamlazz/order_info.html:14
+#: templates/pretix_szamlazz2/documents.html:50
+#: templates/pretix_szamlazz2/order_info.html:14
 msgid "Document"
 msgstr "Bizonylat"
 
-#: templates/pretix_szamlazz/documents.html:51
-#: templates/pretix_szamlazz/order_info.html:15
+#: templates/pretix_szamlazz2/documents.html:51
+#: templates/pretix_szamlazz2/order_info.html:15
 msgid "Number"
 msgstr "Sorszám"
 
-#: templates/pretix_szamlazz/documents.html:52
-#: templates/pretix_szamlazz/order_info.html:16
+#: templates/pretix_szamlazz2/documents.html:52
+#: templates/pretix_szamlazz2/order_info.html:16
 msgid "Status"
 msgstr "Állapot"
 
-#: templates/pretix_szamlazz/documents.html:53
-#: templates/pretix_szamlazz/order_info.html:17
+#: templates/pretix_szamlazz2/documents.html:53
+#: templates/pretix_szamlazz2/order_info.html:17
 msgid "Amount"
 msgstr "Összeg"
 
-#: templates/pretix_szamlazz/documents.html:54
+#: templates/pretix_szamlazz2/documents.html:54
 msgid "Email"
 msgstr "E-mail"
 
-#: templates/pretix_szamlazz/documents.html:55
+#: templates/pretix_szamlazz2/documents.html:55
 msgid "Issued"
 msgstr "Kiállítás"
 
-#: templates/pretix_szamlazz/documents.html:65
-#: templates/pretix_szamlazz/order_info.html:27
+#: templates/pretix_szamlazz2/documents.html:65
+#: templates/pretix_szamlazz2/order_info.html:27
 #, python-format
 msgid "reverses %(number)s"
 msgstr "sztornózza: %(number)s"
 
-#: templates/pretix_szamlazz/documents.html:75
+#: templates/pretix_szamlazz2/documents.html:75
 msgid "imported"
 msgstr "importálva"
 
-#: templates/pretix_szamlazz/documents.html:79
-#: templates/pretix_szamlazz/order_info.html:48
+#: templates/pretix_szamlazz2/documents.html:79
+#: templates/pretix_szamlazz2/order_info.html:48
 msgid "Open"
 msgstr "Megnyitás"
 
-#: templates/pretix_szamlazz/documents.html:85
-#: templates/pretix_szamlazz/order_info.html:73
+#: templates/pretix_szamlazz2/documents.html:85
+#: templates/pretix_szamlazz2/order_info.html:73
 msgid "Retry"
 msgstr "Újrapróbálás"
 
-#: templates/pretix_szamlazz/documents.html:91
+#: templates/pretix_szamlazz2/documents.html:91
 msgid "No documents yet."
 msgstr "Még nincs bizonylat."
 
-#: templates/pretix_szamlazz/order_info.html:18
+#: templates/pretix_szamlazz2/order_info.html:18
 msgid "Sent"
 msgstr "Elküldve"
 
-#: templates/pretix_szamlazz/order_info.html:28
+#: templates/pretix_szamlazz2/order_info.html:28
 msgid "reversed"
 msgstr "sztornózva"
 
-#: templates/pretix_szamlazz/order_info.html:36
+#: templates/pretix_szamlazz2/order_info.html:36
 #, python-format
 msgid "Issued %(date)s, before this record was kept"
 msgstr "Kiállítva: %(date)s, a nyilvántartás bevezetése előtt"
 
-#: templates/pretix_szamlazz/order_info.html:38
+#: templates/pretix_szamlazz2/order_info.html:38
 #, python-format
 msgid "%(date)s, emailed to %(email)s by szamlazz.hu"
 msgstr "%(date)s, a szamlazz.hu elküldte ide: %(email)s"
 
-#: templates/pretix_szamlazz/order_info.html:41
+#: templates/pretix_szamlazz2/order_info.html:41
 #, python-format
 msgid "%(attempts)s attempt, last %(date)s"
 msgid_plural "%(attempts)s attempts, last %(date)s"
 msgstr[0] "%(attempts)s próbálkozás, utoljára %(date)s"
 msgstr[1] "%(attempts)s próbálkozás, utoljára %(date)s"
 
-#: templates/pretix_szamlazz/order_info.html:57
+#: templates/pretix_szamlazz2/order_info.html:57
 msgid "Test mode orders are not invoiced."
 msgstr "Teszt módban leadott rendelésekhez nem készül számla."
 
-#: templates/pretix_szamlazz/order_info.html:59
+#: templates/pretix_szamlazz2/order_info.html:59
 msgid "Checking szamlazz.hu for this order…"
 msgstr "A rendelés ellenőrzése a szamlazz.hu-n…"
 
-#: templates/pretix_szamlazz/order_info.html:61
+#: templates/pretix_szamlazz2/order_info.html:61
 msgid ""
 "This paid order has no szamlazz.hu invoice on record. The button below looks "
 "it up on szamlazz.hu and issues one if there is none."
 msgstr "Ehhez a kifizetett rendeléshez nincs nyilvántartott szamlazz.hu számla. Az alábbi gomb megkeresi a szamlazz.hu-n, és ha nincs, kiállít egyet."
 
-#: templates/pretix_szamlazz/order_info.html:63
+#: templates/pretix_szamlazz2/order_info.html:63
 msgid ""
 "No szamlazz.hu invoice. Orders get one once they are paid (free orders "
 "don't)."
 msgstr "Nincs szamlazz.hu számla. A rendelések a kifizetéskor kapnak számlát (az ingyenesek nem)."
 
-#: templates/pretix_szamlazz/order_info.html:66
+#: templates/pretix_szamlazz2/order_info.html:66
 msgid "An update of this order's invoices is in progress."
 msgstr "A rendelés számláinak frissítése folyamatban."
 
-#: templates/pretix_szamlazz/order_info.html:73
+#: templates/pretix_szamlazz2/order_info.html:73
 msgid "Check and update now"
 msgstr "Ellenőrzés és frissítés most"
 
@@ -230,3 +230,20 @@ msgid ""
 "The order's szamlazz.hu invoices are being updated. Reload the page in a "
 "moment to see the result."
 msgstr "A rendelés szamlazz.hu számláinak frissítése elindult. Néhány pillanat múlva töltsd újra az oldalt az eredményért."
+#: pretix_szamlazz2/views.py
+msgid "Számla Agent key"
+msgstr "Számla Agent kulcs"
+
+#: pretix_szamlazz2/views.py
+msgid ""
+"From szamlazz.hu: Settings → Számla Agent keys. Invoices for this event are "
+"issued with this key, so on the account it belongs to. Copying the event "
+"copies the key too."
+msgstr ""
+"A szamlazz.hu-n: Beállítások → Számla Agent kulcsok. Az esemény számláit "
+"ezzel a kulccsal, tehát a hozzá tartozó fiókban állítjuk ki. Az esemény "
+"másolásakor a kulcs is másolódik."
+
+#: pretix_szamlazz2/apps.py
+msgid "Settings"
+msgstr "Beállítások"

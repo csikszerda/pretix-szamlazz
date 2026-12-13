@@ -4,13 +4,13 @@ on:
   push:
     branches: [ main, master ]
     paths-ignore:
-      - 'pretix_szamlazz/locale/**'
-      - 'pretix_szamlazz/static/**'
+      - 'pretix_szamlazz2/locale/**'
+      - 'pretix_szamlazz2/static/**'
   pull_request:
     branches: [ main, master ]
     paths-ignore:
-      - 'pretix_szamlazz/locale/**'
-      - 'pretix_szamlazz/static/**'
+      - 'pretix_szamlazz2/locale/**'
+      - 'pretix_szamlazz2/static/**'
 
 jobs:
   isort:

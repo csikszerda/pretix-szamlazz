@@ -2,93 +2,166 @@
 # If you use it, make sure you adjust it your needs!
 # We take no responsibility for any problems if you use it.
 
+from django.dispatch import receiver # pyright: ignore [ reportMissingTypeStubs, reportUnknownVariableType ]
+from django.utils import translation # pyright: ignore [ reportMissingTypeStubs ]
+
+from pretix.base.signals import order_paid, order_canceled
+from pretix.base.models import Order
+from xsdata.models.datatype import XmlDate
+from xsdata.formats.dataclass.context import XmlContext
+from xsdata.formats.dataclass.serializers import XmlSerializer
+from xsdata.formats.dataclass.parsers import XmlParser
+from xsdata.formats.converter import Converter, converter
+from i18nfield.fields import LazyI18nString
 import datetime
 import logging
+from textwrap import dedent
+import re
+import zoneinfo
+import os
 
-from django.dispatch import receiver
-from django.template.loader import get_template
-from django.urls import resolve, reverse
-from django.utils.timezone import now
-from django.utils.translation import gettext_lazy as _
-from django_scopes import scopes_disabled
-
-from pretix.base.logentrytypes import OrderLogEntryType, log_entry_types
-from pretix.base.models import Order
-from pretix.base.signals import (
-    order_canceled, order_changed, order_paid, order_reactivated, periodic_task,
-)
-from pretix.control.signals import nav_event, order_info
-
-from . import invoicing
-from .models import SzamlazzDocument, SzamlazzOrder
-from .pretix_types import EventRequest
+import pretix_szamlazz.szamlazz_types.szamla_letrehozas as SzamlaLetrehozas
+import pretix_szamlazz.szamlazz_types.szamla_sztorno as SzamlaSztorno
+import pretix_szamlazz.szamlazz_types.szamla_xml_lekeres as SzamlaLekeres
+import pretix_szamlazz.szamlazz as szamlazz
 
 logger = logging.getLogger(__name__)
 
+budapest_time = zoneinfo.ZoneInfo("Europe/Budapest")
 
-@receiver(order_paid, dispatch_uid="szamlazz_order_paid")
-@receiver(order_canceled, dispatch_uid="szamlazz_order_canceled")
-@receiver(order_changed, dispatch_uid="szamlazz_order_changed")
-@receiver(order_reactivated, dispatch_uid="szamlazz_order_reactivated")
-def szamlazz_order_updated(sender, order: Order, **kwargs):
-    invoicing.request_sync(order)
+xml_context = XmlContext()
+xml_serializer = XmlSerializer(context=xml_context)
+xml_parser = XmlParser(context=xml_context)
 
+class LazyI18nStringConverter(Converter):
+  def deserialize(self, value: str, **kwargs) -> LazyI18nString:
+    raise RuntimeError("Unimplemented.")
 
-@log_entry_types.new_from_dict({
-    "pretix_szamlazz.invoice.issued": _("szamlazz.hu invoice {number} was issued and emailed to {email}."),
-    "pretix_szamlazz.storno.issued": _("szamlazz.hu storno invoice {number} was issued for invoice {corrects}."),
-    "pretix_szamlazz.invoice.failed": _("szamlazz.hu invoice could not be issued: {error}"),
-    "pretix_szamlazz.storno.failed": _("szamlazz.hu storno invoice could not be issued: {error}"),
-    "pretix_szamlazz.invoice.imported": _("Existing szamlazz.hu invoice {number} was linked to this order."),
-    "pretix_szamlazz.retry": _("szamlazz.hu invoicing was retried."),
-})
-class SzamlazzLogEntryType(OrderLogEntryType):
-    pass
+  def serialize(self, value: LazyI18nString, **kwargs) -> str:
+    return value.localize("hu")
 
+converter.register_converter(LazyI18nString, LazyI18nStringConverter)
 
-@receiver(order_info, dispatch_uid="szamlazz_order_info")
-def szamlazz_order_info(sender, request: EventRequest, order: Order, **kwargs):
-    docs = list(SzamlazzDocument.objects.filter(order=order).select_related("corrects").prefetch_related("corrections"))
-    state = SzamlazzOrder.objects.filter(order=order).first()
-    can_retry = request.user.has_event_permission(request.organizer, request.event, "event.orders:write",
-                                                  request=request)
-    return get_template("pretix_szamlazz/order_info.html").render({
-        "event": sender,
-        "order": order,
-        "docs": docs,
-        "state": state,
-        "can_retry": can_retry,
-        "has_failed": any(d.state == SzamlazzDocument.STATE_FAILED for d in docs),
-    }, request=request)
+@receiver(order_paid, dispatch_uid="order_paid_szamlazz")
+def order_paid_szamlazz(sender, order: Order, **kwargs): # pyright: ignore [ reportMissingParameterType, reportUnknownParameterType ]
+  today = datetime.datetime.now(budapest_time)
+  today_xml = XmlDate(year=today.year, month=today.month, day=today.day)
 
+  invoice_address = order.invoice_address
 
-@receiver(nav_event, dispatch_uid="szamlazz_nav")
-def szamlazz_nav(sender, request: EventRequest, **kwargs):
-    if not request.user.has_event_permission(request.organizer, request.event, "event.orders:read", request=request):
-        return []
-    url = resolve(request.path_info)
-    return [{
-        "label": "Számlázz.hu",
-        "url": reverse("plugins:pretix_szamlazz:documents", kwargs={
-            "event": request.event.slug,
-            "organizer": request.event.organizer.slug,
-        }),
-        "icon": "file-text-o",
-        "active": url.namespace == "plugins:pretix_szamlazz",
-    }]
+  with translation.override('hu'):
+    comment = "A számla kiegyenlítése megtörtént, pénzügyi rendezést nem igényel."
 
+    if invoice_address.internal_reference:
+      comment +=  f"\n\nVevő megjegyzése: {invoice_address.internal_reference}"
 
-@receiver(periodic_task, dispatch_uid="szamlazz_periodic")
-def szamlazz_periodic(sender, **kwargs):
-    """Safety net: pick up orders whose background job was lost or gave up retrying."""
-    from .tasks import enqueue
+    szamla = SzamlaLetrehozas.SzamlaLetrehozas(
+      beallitasok=SzamlaLetrehozas.Beallitasok(
+        szamlaagentkulcs=os.environ["SZAMLA_AGENT_KEY"],
+        eszamla=True,
+        valasz_verzio=2, # XML response
+        szamla_letoltes=False,
+        szamla_kulso_azon=order.code,
+      ),
+      fejlec=SzamlaLetrehozas.Fejlec(
+        teljesites_datum=today_xml,
+        fizetesi_hatarido_datum=today_xml,
+        fizmod="Bankkártya",
+        penznem="HUF", # TODO: assert this
+        szamla_nyelve=SzamlaLetrehozas.SzamlaNyelve.HU,
+        fizetve=True,
+        rendeles_szam=order.code,
+        megjegyzes=comment,
+      ),
+      elado=SzamlaLetrehozas.Elado(
+        email_szoveg=dedent('''\
+          Kedves [vevőneve]!
 
-    cutoff = now() - datetime.timedelta(minutes=15)
-    with scopes_disabled():
-        pending = (SzamlazzOrder.objects
-                   .filter(needs_sync=True, sync_requested__lt=cutoff)
-                   .exclude(last_synced__gt=cutoff)
-                   .select_related("order", "order__event")[:100])
-        for state in pending:
-            if "pretix_szamlazz" in state.order.event.get_plugins():
-                enqueue(state.order)
+          Köszönjük rendelésedet a Csíkszerda jegyboltjában!
+
+          Itt tudod megtekinteni a számládat:
+        '''),
+        email_targy="Csíkszerda számla",
+        email_replyto="csikszerda.kozonsegszervezes@gmail.com",
+      ),
+      vevo=SzamlaLetrehozas.Vevo(
+        nev=invoice_address.company if invoice_address.company else invoice_address.name,
+        alairo_neve=invoice_address.name if invoice_address.company else None,
+        irsz=invoice_address.zipcode,
+        telepules=invoice_address.city,
+        cim=invoice_address.street,
+        email=order.email,
+        adoszam=invoice_address.custom_field if invoice_address.company else None,
+        adoszam_eu=invoice_address.vat_id if invoice_address.company else None,
+        orszag=invoice_address.country.name,
+        telefonszam=str(order.phone),
+        send_email=True,
+      ),
+      tetelek=SzamlaLetrehozas.Tetelek(tetel=[
+        SzamlaLetrehozas.Tetel(
+          megnevezes=position.item.name,
+          megjegyzes=f"{(position.subevent or position.event).name} - {(position.subevent or position.event).date_from.astimezone(budapest_time).strftime('%Y. %m. %d. %H:%M')}",
+          mennyiseg=1,
+          mennyisegi_egyseg="db",
+          netto_egysegar=float(position.price),
+          afakulcs="AAM", # TODO: assert this
+          netto_ertek=float(position.price),
+          afa_ertek=0,
+          brutto_ertek=float(position.price),
+        )
+        for position in order.positions.all()
+      ])
+    )
+
+  szamlazz_response = szamlazz.szamla_letrehozas(szamla)
+
+  if szamlazz_response.sikeres:
+    logger.info(f"Sent szamlazz.hu invoice {szamlazz_response.szamlaszam} for order {order.code}")
+  else:
+    logger.error(f"Could not send szamlazz.hu invoice: {szamlazz_response}")
+
+@receiver(order_canceled, dispatch_uid="order_canceled_szamlazz")
+def order_canceled_szamlazz(sender, order: Order, **kwargs): # pyright: ignore [ reportMissingParameterType, reportUnknownParameterType ]
+  try:
+    order_invoice = szamlazz.szamla_xml_lekeres(SzamlaLekeres.SzamlaXmlLekeres(
+      szamlaagentkulcs=os.environ["SZAMLA_AGENT_KEY"],
+      rendeles_szam=order.code,
+    ))
+  except:
+    raise RuntimeError(f"Could not get szamlazz.hu invoice for order code {order.code}")
+
+  if order_invoice.alap.tipus == "SS":
+    logger.warn(f"Szamlazz.hu invoice for order code {order.code} has already been cancelled by invoice {order_invoice.alap.szamlaszam}")
+    return
+
+  today = datetime.datetime.now(budapest_time)
+  today_xml = XmlDate(year=today.year, month=today.month, day=today.day)
+
+  sztorno_szamla = szamlazz.szamla_sztorno(SzamlaSztorno.SzamlaSztorno(
+    beallitasok=SzamlaSztorno.Beallitasok(
+      szamlaagentkulcs=os.environ["SZAMLA_AGENT_KEY"],
+      eszamla=True,
+      szamla_letoltes=False,
+      valasz_verzio=2, # XML response
+    ),
+    fejlec=SzamlaSztorno.Fejlec(
+      szamlaszam=order_invoice.alap.szamlaszam,
+      kelt_datum=today_xml,
+    ),
+    elado=SzamlaSztorno.Elado(
+      email_szoveg=dedent('''\
+        Kedves [vevőneve]!
+
+        Töröltük rendelésedet a Csíkszerda jegyboltjában!
+
+        Itt tudod megtekinteni a sztornó számládat:
+      '''),
+      email_targy="Csíkszerda sztornó számla",
+      email_replyto="csikszerda.kozonsegszervezes@gmail.com",
+    ),
+    vevo=SzamlaSztorno.Vevo(
+      email=order_invoice.vevo.email,
+    ),
+  ))
+
+  logger.info(f"Szamlazz.hu invoice {order_invoice.alap.szamlaszam} for order code {order.code} successfully cancelled by invoice {sztorno_szamla.szamlaszam}")
