@@ -1,5 +1,8 @@
 recursive-include pretix_szamlazz/static *
 recursive-include pretix_szamlazz/templates *
 recursive-include pretix_szamlazz/locale *
+recursive-include pretix_szamlazz2/static *
+recursive-include pretix_szamlazz2/templates *
+recursive-include pretix_szamlazz2/locale *
 include LICENSE
 exclude .gitlab-ci.yml

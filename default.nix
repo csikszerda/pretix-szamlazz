@@ -1,4 +1,5 @@
 { lib
+, python
 , buildPythonPackage
 , pretix-plugin-build
 , setuptools
@@ -58,6 +59,20 @@ buildPythonPackage rec {
   preCheck = ''
     export HOME=$(mktemp -d)
     pyrefly check --python-interpreter-path "$(command -v python3)"
+  '';
+
+  # The tests import the plugin from the source tree, so they can't tell whether the package itself has
+  # the templates and translations. Check that here.
+  postInstall = ''
+    for f in \
+      templates/pretix_szamlazz2/settings.html \
+      templates/pretix_szamlazz2/order_info.html \
+      templates/pretix_szamlazz2/documents.html \
+      templates/pretix_szamlazz2/_doc_state.html \
+      locale/hu/LC_MESSAGES/django.mo
+    do
+      test -e "$out/${python.sitePackages}/pretix_szamlazz2/$f" || { echo "missing from the package: pretix_szamlazz2/$f"; exit 1; }
+    done
   '';
 
   pythonImportsCheck = [
