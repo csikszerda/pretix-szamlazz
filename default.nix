@@ -9,7 +9,7 @@
 
 buildPythonPackage rec {
   pname = "pretix-szamlazz";
-  version = "0.0.1";
+  version = "1.0.0";
   pyproject = true;
 
   src = ./.;
