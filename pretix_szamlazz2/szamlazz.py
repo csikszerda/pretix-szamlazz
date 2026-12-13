@@ -146,6 +146,16 @@ def find_invoice(key: str, *, number: Optional[str] = None, order_number: Option
             return None
         raise
     root = _parse_xml(response)
+    if root.tag == NS_VALASZ + "xmlszamlavalasz" and _text(root, "sikeres", NS_VALASZ) != "true":
+        # This is how szamlazz.hu actually reports errors here, including "no such invoice" (checked
+        # against the live API on 2026-12-14): in the body, not in the szlahu_error_code header.
+        code = _text(root, "hibakod", NS_VALASZ)
+        if code == ERROR_NOT_FOUND:
+            return None
+        message = _text(root, "hibauzenet", NS_VALASZ)
+        if code == ERROR_MAINTENANCE:
+            raise SzamlazzUnavailable(f"szamlazz.hu maintenance: {message}")
+        raise SzamlazzError(code, message)
     if root.tag != NS_SZAMLA + "szamla":
         raise SzamlazzUnavailable(f"Unexpected response from szamlazz.hu: {response.text[:300]}")
     alap = root.find(NS_SZAMLA + "alap")

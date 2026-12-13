@@ -119,7 +119,14 @@ class FakeSzamlazz:
         doc = self.find(number=root.findtext(f"{NS_LOOKUP}szamlaszam"),
                         order_number=root.findtext(f"{NS_LOOKUP}rendelesSzam"))
         if doc is None:
-            return FakeResponse("", headers={"szlahu_error_code": "7", "szlahu_error": "Nincs+ilyen+sz%C3%A1mla"})
+            # What the live API returns for an unknown order number (2026-12-14): the error is in the body.
+            return FakeResponse(
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<xmlszamlavalasz xmlns="http://www.szamlazz.hu/xmlszamlavalasz" '
+                'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+                '<sikeres>false</sikeres>\n<hibakod><![CDATA[7]]></hibakod>\n'
+                '<hibauzenet><![CDATA[Hiányzó adat: számla xml (ismeretlen számlaszám, rendelésszám vagy '
+                'hiányzó adat)]]></hibauzenet>\n</xmlszamlavalasz>')
         return FakeResponse(
             '<?xml version="1.0" encoding="UTF-8"?><szamla xmlns="http://www.szamlazz.hu/szamla">'
             f'<alap><szamlaszam>{doc["number"]}</szamlaszam><tipus>{doc["type"]}</tipus>'
