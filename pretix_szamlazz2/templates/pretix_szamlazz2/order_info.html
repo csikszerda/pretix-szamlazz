@@ -56,8 +56,8 @@
                 {% endfor %}
                 </tbody>
             </table>
-        {% elif order.testmode %}
-            <p class="text-muted">{% trans "Test mode orders are not invoiced." %}</p>
+        {% elif order.testmode and not invoices_testmode %}
+            <p class="text-muted">{% trans "Test mode orders are not invoiced. To try invoicing with a szamlazz.hu test account, turn on “Invoice test mode orders” in the event's Számlázz.hu settings." %}</p>
         {% elif state and not state.checked_existing %}
             <p class="text-muted">{% trans "Checking szamlazz.hu for this order…" %}</p>
         {% elif order.status == "p" and order.total > 0 %}

@@ -60,6 +60,7 @@ def szamlazz_order_info(sender, request: EventRequest, order: Order, **kwargs):
         "can_retry": can_retry,
         "has_failed": any(d.state == SzamlazzDocument.STATE_FAILED for d in docs),
         "not_handled": invoicing.not_handled(order),
+        "invoices_testmode": invoicing.invoices_testmode(sender),
     }, request=request)
 
 

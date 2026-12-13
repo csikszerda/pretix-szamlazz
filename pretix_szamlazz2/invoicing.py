@@ -56,6 +56,15 @@ def agent_key(event) -> str:
     return event.settings.get(KEY_SETTING) or ""
 
 
+# Event setting: invoice test mode orders too. Meant for trying the plugin out with the key of a
+# szamlazz.hu test account; with a real account's key, test orders would get real invoices.
+TESTMODE_SETTING = "szamlazz2_invoice_testmode"
+
+
+def invoices_testmode(event) -> bool:
+    return event.settings.get(TESTMODE_SETTING, as_type=bool, default=False)
+
+
 def not_handled(order: Order) -> Optional[str]:
     """Why the plugin leaves this order alone, or None if it looks after the order.
 
@@ -126,7 +135,7 @@ def wanted_lines(order: Order) -> Optional[list[dict]]:
 
     Raises CannotInvoice if it should have one but it can't be issued.
     """
-    if order.testmode or order.status != Order.STATUS_PAID or order.total == 0:
+    if (order.testmode and not invoices_testmode(order.event)) or order.status != Order.STATUS_PAID or order.total == 0:
         return None
     lines = invoice_lines(order)
     check_lines(order, lines)
@@ -272,7 +281,7 @@ def _lock(order_id: int) -> SzamlazzOrder:
         SzamlazzOrder.objects.get_or_create(order_id=order_id)
     except IntegrityError:
         pass  # created concurrently
-    return SzamlazzOrder.objects.select_for_update().get(order_id=order_id)
+    return SzamlazzOrder.objects.select_for_update(of=("self",)).get(order_id=order_id)
 
 
 def _plan(order_id: int) -> Step:
@@ -298,7 +307,7 @@ def _plan(order_id: int) -> Step:
         return Step("resolve", doc)
 
     if not docs and not state.checked_existing:
-        if order.testmode:
+        if order.testmode and not invoices_testmode(order.event):
             state.checked_existing = True
             state.save(update_fields=["checked_existing"])
             return Step(DONE)

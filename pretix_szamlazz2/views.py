@@ -1,5 +1,6 @@
 import datetime
 
+from django import forms
 from django.contrib import messages
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef
@@ -55,7 +56,8 @@ class DocumentListView(EventPermissionRequiredMixin, ListView):
         ctx["old_plugin_enabled"] = invoicing.OLD_PLUGIN in event.get_plugins()
         ctx["missing"] = [] if ctx["old_plugin_enabled"] or since is None else list(
             Order.objects
-            .filter(event=event, status=Order.STATUS_PAID, testmode=False, total__gt=0, datetime__gte=since)
+            .filter(event=event, status=Order.STATUS_PAID, total__gt=0, datetime__gte=since)
+            .filter(**({} if invoicing.invoices_testmode(event) else {"testmode": False}))
             .exclude(Exists(has_invoice))
             .order_by("datetime")
             .values_list("code", flat=True)[:200])
@@ -95,6 +97,12 @@ class AgentKeyForm(SettingsForm):
         label=_("Számla Agent key"),
         help_text=_("From szamlazz.hu: Settings → Számla Agent keys. Invoices for this event are issued with "
                     "this key, so on the account it belongs to. Copying the event copies the key too."),
+        required=False,
+    )
+    szamlazz2_invoice_testmode = forms.BooleanField(
+        label=_("Invoice test mode orders"),
+        help_text=_("Only with the key of a szamlazz.hu test account: with a real account's key, test orders would "
+                    "get real invoices. Turn it off before the event goes live with a real key."),
         required=False,
     )
 

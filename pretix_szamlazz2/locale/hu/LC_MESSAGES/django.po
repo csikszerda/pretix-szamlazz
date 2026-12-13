@@ -198,8 +198,14 @@ msgstr[0] "%(attempts)s próbálkozás, utoljára %(date)s"
 msgstr[1] "%(attempts)s próbálkozás, utoljára %(date)s"
 
 #: templates/pretix_szamlazz2/order_info.html:57
-msgid "Test mode orders are not invoiced."
-msgstr "Teszt módban leadott rendelésekhez nem készül számla."
+msgid ""
+"Test mode orders are not invoiced. To try invoicing with a szamlazz.hu test "
+"account, turn on “Invoice test mode orders” in the event's Számlázz.hu "
+"settings."
+msgstr ""
+"A teszt módú rendelésekről nem készül számla. Ha szamlazz.hu tesztfiókkal "
+"szeretnéd kipróbálni a számlázást, kapcsold be a „Teszt módú rendelések "
+"számlázása” beállítást az esemény Számlázz.hu beállításai között."
 
 #: templates/pretix_szamlazz2/order_info.html:59
 msgid "Checking szamlazz.hu for this order…"
@@ -247,3 +253,17 @@ msgstr ""
 #: pretix_szamlazz2/apps.py
 msgid "Settings"
 msgstr "Beállítások"
+
+#: pretix_szamlazz2/views.py
+msgid "Invoice test mode orders"
+msgstr "Teszt módú rendelések számlázása"
+
+#: pretix_szamlazz2/views.py
+msgid ""
+"Only with the key of a szamlazz.hu test account: with a real account's key, "
+"test orders would get real invoices. Turn it off before the event goes live "
+"with a real key."
+msgstr ""
+"Csak szamlazz.hu tesztfiók kulcsával: éles fiók kulcsával a teszt "
+"rendelésekről valódi számla készülne. Kapcsold ki, mielőtt az esemény éles "
+"kulccsal élesbe megy."

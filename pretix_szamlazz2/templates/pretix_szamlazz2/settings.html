@@ -8,6 +8,7 @@
         {% csrf_token %}
         {% bootstrap_form_errors form %}
         {% bootstrap_field form.szamlazz2_agent_key layout="horizontal" %}
+        {% bootstrap_field form.szamlazz2_invoice_testmode layout="horizontal" %}
         <div class="form-group submit-group">
             <button type="submit" class="btn btn-primary btn-save">{% trans "Save" %}</button>
         </div>

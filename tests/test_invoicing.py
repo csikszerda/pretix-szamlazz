@@ -260,6 +260,19 @@ def test_test_mode_orders_are_not_invoiced(fake, event, item):
     assert docs(order) == []
 
 
+def test_test_mode_orders_are_invoiced_when_turned_on(fake, event, item, django_capture_on_commit_callbacks):
+    from pretix.base.services.orders import cancel_order
+
+    event.settings.set(invoicing.TESTMODE_SETTING, True)
+    order = make_order(event, item, testmode=True)
+    assert sync(order) == invoicing.DONE
+    [doc] = docs(order)
+    assert doc.state == Doc.STATE_ISSUED
+    with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
+        cancel_order(order.pk, send_mail=False)
+    assert [d.kind for d in docs(order)] == [Doc.KIND_INVOICE, Doc.KIND_STORNO]
+
+
 def test_free_orders_are_not_invoiced(fake, event, item):
     order = make_order(event, item, prices=(Decimal("0"),))
     assert sync(order) == invoicing.DONE
@@ -450,10 +463,11 @@ def test_waits_for_an_agent_key(fake, event, order):
 def test_settings_page_stores_the_key(client, admin, event):
     client.login(email="admin@example.com", password="admin")
     url = "/control/event/csikszerda/popup/szamlazz/settings/"
-    response = client.post(url, {"szamlazz2_agent_key": "secret-key"})
+    response = client.post(url, {"szamlazz2_agent_key": "secret-key", "szamlazz2_invoice_testmode": "on"})
     assert response.status_code == 302
     event.settings.flush()
     assert event.settings.get(invoicing.KEY_SETTING) == "secret-key"
+    assert invoicing.invoices_testmode(event)
     page = client.get(url).content.decode()
     assert "secret-key" not in page  # shown redacted
     # Saving again without retyping it keeps the key.
