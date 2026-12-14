@@ -298,3 +298,13 @@ msgstr ""
 "A magyar üzleti vásárlóknak meg kell adniuk az adószámukat. Kapcsold be az "
 "„Adószám bekérése” beállítást, és add hozzá Magyarországot az „Adószám "
 "megkövetelése az alábbi országokban” listához."
+
+#: pretix_szamlazz2/signals.py
+#, python-brace-format
+msgid ""
+"szamlazz.hu answered late: {kind} {number} was issued after the request had "
+"already been checked again. Check szamlazz.hu for a duplicate."
+msgstr ""
+"A szamlazz.hu késve válaszolt: a(z) {number} ({kind}) azután készült el, "
+"hogy a kérést már újra ellenőriztük. Nézd meg a szamlazz.hu-n, nincs-e "
+"kétszer kiállítva."

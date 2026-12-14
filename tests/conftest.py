@@ -38,6 +38,7 @@ class FakeSzamlazz:
         self.requests = []
         self.fail_next = None
         self.lookups_unavailable = False
+        self.lookup_error = None  # (code, message): lookups are refused, e.g. a wrong key
 
     def find(self, number=None, order_number=None):
         matching = [d for d in self.docs if (number and d["number"] == number)
@@ -116,6 +117,11 @@ class FakeSzamlazz:
     def _lookup(self, root):
         if self.lookups_unavailable:
             raise requests.ConnectionError("connection refused")
+        if self.lookup_error:
+            code, message = self.lookup_error
+            return FakeResponse(
+                '<?xml version="1.0" encoding="UTF-8"?>\n<xmlszamlavalasz xmlns="http://www.szamlazz.hu/xmlszamlavalasz">'
+                f'<sikeres>false</sikeres><hibakod>{code}</hibakod><hibauzenet>{message}</hibauzenet></xmlszamlavalasz>')
         doc = self.find(number=root.findtext(f"{NS_LOOKUP}szamlaszam"),
                         order_number=root.findtext(f"{NS_LOOKUP}rendelesSzam"))
         if doc is None:

@@ -80,8 +80,24 @@ that, such as those invoiced by the original plugin, never get an invoice, storn
 whatever happens to them. It also does nothing on an event where the original plugin is still
 enabled, so the two can't both invoice an order. The order page says when an order is left alone.
 
-Before issuing an invoice for an order it has no record of, the plugin asks szamlazz.hu whether one
-already exists for the order number, and links it instead of issuing a second one.
+Before issuing the first invoice for an order, the plugin asks szamlazz.hu whether one already exists
+for the order number. If so, someone else issued it, normally the original plugin while both were
+enabled: the plugin records it and leaves the order alone from then on, like the older orders.
+
+Whether an invoice still fits its order is decided by what was sold and for how much, not by names or
+dates, so renaming a product or moving the event doesn't reissue invoices.
+
+Duplicates
+----------
+
+Each invoice is recorded before it is sent. If the answer is lost, the plugin waits 30 minutes, then
+asks szamlazz.hu whether the invoice exists before sending it again. As a second line of defence, turn
+on szamlazz.hu's account setting that rejects repeated order numbers ("Disable order number repetition",
+see https://docs.szamlazz.hu/agent/generating_invoice/settings_and_rules/order-number). The plugin's
+order numbers (``CODE``, then ``CODE-2`` and so on for reissued invoices) never repeat.
+
+If szamlazz.hu refuses a request because of the account (wrong key, blocked login, e-invoicing not
+enabled), orders wait with the reason on the order page and go through once the account is fixed.
 
 Development
 -----------

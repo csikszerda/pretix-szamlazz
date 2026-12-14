@@ -43,7 +43,7 @@ def creates(fake):
 def backdate_sending(order):
     with scopes_disabled():
         Doc.objects.filter(order=order, state=Doc.STATE_SENDING).update(
-            last_attempt=now() - datetime.timedelta(minutes=10))
+            last_attempt=now() - invoicing.SENDING_GRACE - datetime.timedelta(minutes=1))
 
 
 def test_paid_order_is_invoiced(fake, order):
@@ -211,24 +211,34 @@ def test_changed_order_is_reissued(fake, event, item):
     assert fake.invoices[0]["reversed"]
 
 
-def test_existing_invoice_is_adopted(fake, order):
+def test_existing_invoice_is_recorded_and_left_alone(fake, order, django_capture_on_commit_callbacks):
+    from pretix.base.services.orders import cancel_order
+
+    # Issued by the original plugin, e.g. while both plugins were enabled.
     fake.docs.append(dict(number="E-OLD-1", type="SZ", ref="", order_number="ABC12", reversed=False,
                           gross=Decimal("3000"), email="vevo@example.com"))
     assert sync(order) == invoicing.DONE
     [doc] = docs(order)
     assert doc.imported and doc.number == "E-OLD-1" and doc.state == Doc.STATE_ISSUED
-    assert doc.lines is None
-    assert creates(fake) == []
     assert "pretix_szamlazz2.invoice.imported" in log_actions(order)
+    with scopes_disabled():
+        reason = invoicing.not_handled(order)
+    assert reason and "E-OLD-1" in reason
+
+    # Whatever happens to the order later, the plugin doesn't touch it.
+    with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
+        cancel_order(order.pk, send_mail=False)
+    assert sync(order) == invoicing.DONE
+    assert len(docs(order)) == 1
+    assert creates(fake) == []
 
 
-def test_existing_invoice_with_wrong_total_is_reissued(fake, order):
+def test_existing_invoice_is_left_alone_even_if_it_doesnt_match(fake, order):
     fake.docs.append(dict(number="E-OLD-1", type="SZ", ref="", order_number="ABC12", reversed=False,
                           gross=Decimal("5000"), email="vevo@example.com"))
     assert sync(order) == invoicing.DONE
-    old, storno, new = docs(order)
-    assert old.number == "E-OLD-1" and storno.corrects == old
-    assert new.reference == "ABC12-2" and new.amount == Decimal("3000")
+    assert [d.number for d in docs(order)] == ["E-OLD-1"]
+    assert creates(fake) == []
 
 
 def test_existing_invoice_without_total_is_left_alone(fake, order):
@@ -553,6 +563,110 @@ def test_settings_page_warns_about_invoice_settings(client, admin, event):
                        ("invoice_address_vatid", True), ("invoice_address_vatid_required_countries", ["HU"])):
         event.settings.set(key, value)
     assert "alert-warning" not in client.get(url).content.decode()
+
+
+def test_editing_the_catalog_does_not_reissue(fake, event, order):
+    sync(order)
+    with scopes_disabled():
+        order.positions.first().item.__class__.objects.filter(event=event).update(name="Átnevezett jegy")
+        event.date_from = event.date_from + datetime.timedelta(days=1)
+        event.save()
+    assert sync(order) == invoicing.DONE
+    assert len(docs(order)) == 1 and len(creates(fake)) == 1
+
+
+def test_changing_the_price_reissues(fake, order):
+    sync(order)
+    with scopes_disabled():
+        order.positions.update(price=Decimal("2500"))
+        order.total = Decimal("2500")
+        order.save()
+        order.payments.update(amount=Decimal("2500"))
+    assert sync(order) == invoicing.DONE
+    assert [d.kind for d in docs(order)] == [Doc.KIND_INVOICE, Doc.KIND_STORNO, Doc.KIND_INVOICE]
+
+
+def test_account_problem_waits_and_recovers(fake, order):
+    fake.fail_next = ("error", "3", "Sikertelen bejelentkezés")
+    assert sync(order) == invoicing.WAIT
+    [doc] = docs(order)
+    assert doc.state == Doc.STATE_PENDING
+    with scopes_disabled():
+        assert "Sikertelen bejelentkezés" in SzamlazzOrder.objects.get(order=order).last_error
+        assert SzamlazzOrder.objects.get(order=order).needs_sync
+    # Fixed: the next run (a retry or the periodic task) issues it.
+    assert sync(order) == invoicing.DONE
+    assert docs(order)[0].state == Doc.STATE_ISSUED
+    with scopes_disabled():
+        assert SzamlazzOrder.objects.get(order=order).last_error == ""
+
+
+def test_refused_lookup_waits_and_recovers(fake, order):
+    fake.lookup_error = ("3", "Sikertelen bejelentkezés")
+    assert sync(order) == invoicing.WAIT
+    assert creates(fake) == []
+    with scopes_disabled():
+        assert SzamlazzOrder.objects.get(order=order).needs_sync
+    fake.lookup_error = None
+    assert sync(order) == invoicing.DONE
+    assert docs(order)[0].state == Doc.STATE_ISSUED
+
+
+def test_invoice_reversed_on_szamlazz_while_unanswered(fake, order):
+    fake.fail_next = "timeout_after"
+    sync(order)
+    fake.docs[-1]["reversed"] = True  # someone reversed it on szamlazz.hu directly
+    backdate_sending(order)
+    assert sync(order) == invoicing.STUCK
+    [doc] = docs(order)
+    assert doc.state == Doc.STATE_FAILED and "already been reversed" in doc.error
+    assert len(fake.invoices) == 1
+
+
+def test_late_answer_is_recorded(fake, order, monkeypatch):
+    from pretix_szamlazz2 import szamlazz
+
+    create_invoice = szamlazz.create_invoice
+    calls = []
+
+    def answer_late(request):
+        result = create_invoice(request)
+        if not calls:
+            # Meanwhile another run checked this request and put it back to be sent.
+            Doc.objects.filter(state=Doc.STATE_SENDING).update(state=Doc.STATE_PENDING)
+        calls.append(result)
+        return result
+
+    monkeypatch.setattr(szamlazz, "create_invoice", answer_late)
+    sync(order)
+    assert "pretix_szamlazz2.late_answer" in log_actions(order)
+
+
+def test_disabled_plugin_does_nothing(fake, event, order):
+    with scopes_disabled():
+        event.disable_plugin("pretix_szamlazz2")
+        event.save()
+    order.refresh_from_db()
+    assert sync(order) == invoicing.DONE
+    assert fake.requests == []
+
+
+def test_periodic_task_only_picks_up_enabled_events(event, order, monkeypatch):
+    from pretix_szamlazz2 import signals, tasks
+
+    queued = []
+    monkeypatch.setattr(tasks, "enqueue", queued.append)
+    with scopes_disabled():
+        SzamlazzOrder.objects.create(order=order, needs_sync=True, sync_requested=now() - datetime.timedelta(hours=1))
+    signals.szamlazz_periodic(sender=None)
+    assert [o.code for o in queued] == ["ABC12"]
+
+    queued.clear()
+    with scopes_disabled():
+        event.disable_plugin("pretix_szamlazz2")
+        event.save()
+    signals.szamlazz_periodic(sender=None)
+    assert queued == []
 
 
 def test_migrations_match_models():

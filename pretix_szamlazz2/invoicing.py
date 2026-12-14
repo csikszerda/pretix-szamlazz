@@ -34,8 +34,9 @@ logger = logging.getLogger(__name__)
 
 BUDAPEST = zoneinfo.ZoneInfo("Europe/Budapest")
 # A document stays "sending" at most this long before another run may check what happened to it.
-# Longer than a request can take (szamlazz.TIMEOUT).
-SENDING_GRACE = datetime.timedelta(minutes=5)
+# Well beyond szamlazz.TIMEOUT: that limits each read, not the whole request, and szamlazz.hu may still
+# finish a request after we stopped waiting for it. Checking too early could send an invoice twice.
+SENDING_GRACE = datetime.timedelta(minutes=30)
 
 REPLY_TO = "csikszerda.kozonsegszervezes@gmail.com"
 
@@ -45,6 +46,11 @@ PAYMENT_METHODS = {
     "stripe": "Bankkártya",
     "banktransfer": "Átutalás",
 }
+
+# szamlazz.hu errors about the account rather than the invoice (https://docs.szamlazz.hu/agent/basics/error-codes):
+# login failed (a wrong key), login blocked (subscription), no permission, e-invoicing not enabled, e-invoice
+# signing failed. The same request works once the account is fixed, so orders wait instead of failing.
+ACCOUNT_ERRORS = {"3", "54", "55", "135", "136", "164"}
 
 # Buyer's tax status ("adoalany") as szamlazz.hu reports it to NAV.
 ADOALANY_HUNGARIAN_TAX_NUMBER = 1
@@ -88,6 +94,8 @@ def not_handled(order: Order) -> Optional[str]:
     an email from this one, whatever happens to them.
     """
     event = order.event
+    if "pretix_szamlazz2" not in event.get_plugins():
+        return "The plugin isn't enabled on this event."
     if OLD_PLUGIN in event.get_plugins():
         return "The old Számlázz.hu plugin is also enabled on this event, so this one does nothing here."
     since = event.settings.get(SINCE_SETTING, as_type=datetime.datetime)
@@ -96,6 +104,11 @@ def not_handled(order: Order) -> Optional[str]:
     if order.datetime < since:
         return (f"The order was placed before the plugin was enabled on this event "
                 f"({since.astimezone(BUDAPEST):%Y-%m-%d %H:%M}), so it is left alone.")
+    found = Doc.objects.filter(order=order, kind=Doc.KIND_INVOICE, imported=True).first()
+    if found:
+        # Invoiced by someone else, normally the original plugin while both were enabled.
+        return (f"szamlazz.hu already had invoice {found.number or '(no number)'} for this order, issued without this "
+                f"plugin, so the plugin leaves the order alone.")
     return None
 
 
@@ -123,6 +136,8 @@ def _invoice_lines(order: Order) -> list[dict]:
         if p.variation:
             name += f" – {hu(p.variation.value)}"
         lines.append({
+            # What the line is for, independent of names and dates that can be edited later.
+            "key": f"position:{p.pk}:{p.item_id}:{p.variation_id or ''}:{p.subevent_id or ''}",
             "name": name,
             "comment": f"{hu(ev.name)} - {ev.date_from.astimezone(BUDAPEST):%Y. %m. %d. %H:%M}",
             "price": str(p.price),
@@ -130,6 +145,7 @@ def _invoice_lines(order: Order) -> list[dict]:
         })
     for f in order.fees.all():
         lines.append({
+            "key": f"fee:{f.pk}:{f.fee_type}",
             "name": f.description or f.get_fee_type_display(),
             "comment": "",
             "price": str(f.value),
@@ -162,14 +178,19 @@ def wanted_lines(order: Order) -> Optional[list[dict]]:
     return lines
 
 
-def matches(doc: Doc, lines: Optional[list[dict]], order: Order) -> bool:
-    if lines is None:
+def matches(doc: Doc, lines: Optional[list[dict]]) -> bool:
+    """Whether an issued invoice still fits the order.
+
+    Compares what was sold and for how much, not names or dates: renaming a product or moving the event
+    doesn't make an invoice wrong, and reissuing it would send the customer two more emails.
+    """
+    if lines is None or doc.lines is None:
         return False
-    if doc.lines is None:
-        # Imported from szamlazz.hu: we only know the total, if that. If not even that, leave it be
-        # rather than reverse an invoice that may well be right.
-        return doc.amount is None or doc.amount == order.total
-    return doc.lines == lines
+    if any("key" not in line for line in doc.lines):
+        # Issued before lines had keys.
+        return [(line["price"], line["tax_rate"]) for line in doc.lines] == [(line["price"], line["tax_rate"]) for line in lines]
+    return ([(line["key"], line["price"], line["tax_rate"]) for line in doc.lines]
+            == [(line["key"], line["price"], line["tax_rate"]) for line in lines])
 
 
 def xml_date(d: datetime.datetime) -> XmlDate:
@@ -452,10 +473,7 @@ def _plan(order_id: int) -> Step:
             return Step(STUCK)
         return Step("send", _mark_sending(current))
 
-    if current.state == Doc.STATE_ISSUED and not matches(current, wanted if isinstance(wanted, list) else None, order):
-        if isinstance(wanted, CannotInvoice) and current.lines is None and order.status == Order.STATUS_PAID:
-            # Imported invoice for an order we can't invoice ourselves: leave it alone.
-            return Step(DONE)
+    if current.state == Doc.STATE_ISSUED and not matches(current, wanted if isinstance(wanted, list) else None):
         storno = Doc.objects.create(order=order, kind=Doc.KIND_STORNO, corrects=current, reference=current.reference,
                                     email=order.email or "", amount=-current.amount if current.amount is not None else None)
         return Step("send", _mark_sending(storno))
@@ -483,7 +501,16 @@ def _send(doc: Doc) -> Optional[str]:
             result = szamlazz.create_invoice(invoice_request(order, doc))
         else:
             result = szamlazz.reverse_invoice(storno_request(order, doc))
-    except (CannotInvoice, szamlazz.SzamlazzError) as e:
+    except szamlazz.SzamlazzError as e:
+        if e.code in ACCOUNT_ERRORS:
+            # Nothing was issued. Send it again once the account works.
+            _finish(doc, state=Doc.STATE_PENDING, error=str(e))
+            SzamlazzOrder.objects.filter(order=order).update(last_error=f"szamlazz.hu refused the request: {e}")
+            return WAIT
+        if _finish(doc, state=Doc.STATE_FAILED, error=str(e)):
+            order.log_action(f"pretix_szamlazz2.{doc.kind}.failed", data={"error": str(e)})
+        return STUCK
+    except CannotInvoice as e:
         if _finish(doc, state=Doc.STATE_FAILED, error=str(e)):
             order.log_action(f"pretix_szamlazz2.{doc.kind}.failed", data={"error": str(e)})
         return STUCK
@@ -497,6 +524,12 @@ def _send(doc: Doc) -> Optional[str]:
                amount=result.gross if result.gross is not None and doc.kind == Doc.KIND_INVOICE else doc.amount):
         _log_issued(order, doc, result.number)
         logger.info("szamlazz.hu %s %s issued for order %s", doc.kind, result.number, order.code)
+    else:
+        # The answer came after another run had already checked what happened to this request (see
+        # SENDING_GRACE), and may have sent it again.
+        logger.error("Late answer from szamlazz.hu for order %s: %s %s; check for a duplicate", order.code, doc.kind,
+                     result.number)
+        order.log_action("pretix_szamlazz2.late_answer", data={"kind": doc.kind, "number": result.number})
     return None
 
 
@@ -513,9 +546,14 @@ def _resolve(doc: Doc) -> Optional[str]:
     try:
         if doc.kind == Doc.KIND_INVOICE:
             found = szamlazz.find_invoice(agent_key(order.event), order_number=doc.reference)
-            if found and found.type == "SS":
-                # The invoice exists but someone already reversed it on szamlazz.hu.
-                found.number, found.reversed = found.referenced_number, True
+            if found and (found.type == "SS" or found.reversed):
+                # It went through, but someone has already reversed it on szamlazz.hu directly.
+                number = found.referenced_number if found.type == "SS" else found.number
+                error = (f"Invoice {number} was issued, but it has already been reversed on szamlazz.hu directly. "
+                         f"Check it there before retrying.")
+                if _finish(doc, state=Doc.STATE_FAILED, number=number, error=error):
+                    order.log_action("pretix_szamlazz2.invoice.failed", data={"error": error})
+                return STUCK
             storno_number = ""
         else:
             found = szamlazz.find_invoice(agent_key(order.event), number=doc.corrected.number)
@@ -548,16 +586,15 @@ def _resolve(doc: Doc) -> Optional[str]:
 
 
 def _adopt(order_id: int) -> Optional[str]:
-    """Link invoices that szamlazz.hu already has for the order (issued before records were kept)."""
+    """Before the first invoice: check whether szamlazz.hu already has one for the order, issued without this
+    plugin (normally by the original plugin). If so, record it; not_handled then leaves the order alone."""
     order = Order.objects.get(pk=order_id)
     try:
         found = szamlazz.find_invoice(agent_key(order.event), order_number=order.code)
-    except szamlazz.SzamlazzUnavailable as e:
+    except (szamlazz.SzamlazzUnavailable, szamlazz.SzamlazzError) as e:
+        # A lookup only fails for reasons outside the order (outage, wrong key, account blocked), so wait.
         SzamlazzOrder.objects.filter(order_id=order_id).update(last_error=f"Checking szamlazz.hu failed: {e}")
         return WAIT
-    except szamlazz.SzamlazzError as e:
-        SzamlazzOrder.objects.filter(order_id=order_id).update(last_error=f"Checking szamlazz.hu failed: {e}")
-        return STUCK
     with transaction.atomic():
         state = _lock(order_id)
         if state.checked_existing or Doc.objects.filter(order=order).exists():
@@ -619,6 +656,11 @@ def sync(order_id: int) -> str:
         if result == DONE and state.last_error:
             state.last_error = ""
             fields.append("last_error")
+        if result == WAIT and not state.needs_sync:
+            # Make sure something comes back to it: the periodic task only looks at flagged orders.
+            state.needs_sync = True
+            state.sync_requested = state.sync_requested or now()
+            fields += ["needs_sync", "sync_requested"]
         state.save(update_fields=fields)
         if result != WAIT and state.needs_sync:
             result = WAIT

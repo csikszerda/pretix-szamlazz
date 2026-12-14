@@ -41,6 +41,8 @@ def szamlazz_order_updated(sender, order: Order, **kwargs):
     "pretix_szamlazz2.storno.failed": _("szamlazz.hu storno invoice could not be issued: {error}"),
     "pretix_szamlazz2.invoice.imported": _("Existing szamlazz.hu invoice {number} was linked to this order."),
     "pretix_szamlazz2.retry": _("szamlazz.hu invoicing was retried."),
+    "pretix_szamlazz2.late_answer": _("szamlazz.hu answered late: {kind} {number} was issued after the request had "
+                                      "already been checked again. Check szamlazz.hu for a duplicate."),
 })
 class SzamlazzLogEntryType(OrderLogEntryType):
     pass
@@ -104,8 +106,10 @@ def szamlazz_periodic(sender, **kwargs):
     cutoff = now() - datetime.timedelta(minutes=15)
     with scopes_disabled():
         pending = (SzamlazzOrder.objects
-                   .filter(needs_sync=True, sync_requested__lt=cutoff)
+                   .filter(needs_sync=True, sync_requested__lt=cutoff,
+                           order__event__plugins__contains="pretix_szamlazz2")
                    .exclude(last_synced__gt=cutoff)
+                   .order_by("sync_requested")
                    .select_related("order", "order__event")[:100])
         for state in pending:
             if "pretix_szamlazz2" in state.order.event.get_plugins():
