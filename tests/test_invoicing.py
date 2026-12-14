@@ -11,7 +11,7 @@ from lxml import etree
 from xsdata.formats.dataclass.context import XmlContext
 from xsdata.formats.dataclass.serializers import XmlSerializer
 
-from pretix.base.models import Event, Order, OrderPayment
+from pretix.base.models import Event, InvoiceAddress, Order, OrderPayment
 from pretix_szamlazz2 import invoicing
 from pretix_szamlazz2.models import SzamlazzDocument as Doc, SzamlazzOrder
 
@@ -316,7 +316,7 @@ def test_request_matches_szamlazz_schema(fake, order):
 def test_payment_issues_invoice(fake, event, item, django_capture_on_commit_callbacks):
     order = make_order(event, item, status=Order.STATUS_PENDING)
     with scopes_disabled():
-        payment = OrderPayment.objects.create(order=order, amount=order.total, provider="manual",
+        payment = OrderPayment.objects.create(order=order, amount=order.total, provider="banktransfer",
                                               state=OrderPayment.PAYMENT_STATE_CREATED)
     with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
         payment.confirm(send_mail=False)
@@ -332,7 +332,7 @@ def test_payment_goes_through_when_szamlazz_is_down(fake, event, item, django_ca
     order = make_order(event, item, status=Order.STATUS_PENDING)
     fake.lookups_unavailable = True
     with scopes_disabled():
-        payment = OrderPayment.objects.create(order=order, amount=order.total, provider="manual",
+        payment = OrderPayment.objects.create(order=order, amount=order.total, provider="banktransfer",
                                               state=OrderPayment.PAYMENT_STATE_CREATED)
     with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
         payment.confirm(send_mail=False)
@@ -410,7 +410,7 @@ def test_older_orders_are_left_alone(fake, event, item, django_capture_on_commit
     backdate(paid)
     backdate(pending)
     with scopes_disabled():
-        payment = OrderPayment.objects.create(order=pending, amount=pending.total, provider="manual",
+        payment = OrderPayment.objects.create(order=pending, amount=pending.total, provider="banktransfer",
                                               state=OrderPayment.PAYMENT_STATE_CREATED)
     with django_capture_on_commit_callbacks(execute=True), scopes_disabled():
         payment.confirm(send_mail=False)
@@ -474,6 +474,92 @@ def test_settings_page_stores_the_key(client, admin, event):
     client.post(url, {"szamlazz2_agent_key": "*****"})
     event.settings.flush()
     assert event.settings.get(invoicing.KEY_SETTING) == "secret-key"
+
+
+def request_for(order):
+    with scopes_disabled():
+        doc = Doc(order=order, kind=Doc.KIND_INVOICE, reference=order.code, lines=invoicing.invoice_lines(order))
+        return invoicing.invoice_request(order, doc)
+
+
+def set_address(order, **fields):
+    with scopes_disabled():
+        InvoiceAddress.objects.filter(order=order).update(**fields)
+
+
+def test_private_buyer(fake, order):
+    request = request_for(order)
+    assert request.vevo.nev == "Kiss Anna" and request.vevo.alairo_neve is None
+    assert request.vevo.adoalany == invoicing.ADOALANY_NONE and request.vevo.adoszam is None
+    assert request.vevo.orszag == "Magyarország"
+    assert request.fejlec.fizmod == "Bankkártya"
+
+
+def test_hungarian_business(fake, order):
+    set_address(order, is_business=True, company="Kórus Kft.", vat_id="12345676-2-41", vat_id_validated=True)
+    request = request_for(order)
+    assert request.vevo.nev == "Kórus Kft." and request.vevo.alairo_neve == "Kiss Anna"
+    assert request.vevo.adoalany == invoicing.ADOALANY_HUNGARIAN_TAX_NUMBER
+    assert request.vevo.adoszam == "12345676-2-41" and request.vevo.adoszam_eu is None
+
+
+@pytest.mark.parametrize("vat_id, validated, error", [("", False, "gave no tax number"),
+                                                       ("12345676-2-41", False, "hasn't been checked")])
+def test_hungarian_business_needs_a_checked_tax_number(fake, order, vat_id, validated, error):
+    set_address(order, is_business=True, company="Kórus Kft.", vat_id=vat_id, vat_id_validated=validated)
+    assert sync(order) == invoicing.STUCK
+    assert error in docs(order)[0].error
+    assert creates(fake) == []
+
+
+@pytest.mark.parametrize("country, vat_id, adoalany, eu_vat_id", [
+    ("AT", "ATU12345678", invoicing.ADOALANY_EU_BUSINESS, "ATU12345678"),
+    ("AT", "", invoicing.ADOALANY_EU_BUSINESS, None),
+    ("GB", "", invoicing.ADOALANY_NON_EU_BUSINESS, None),
+])
+def test_foreign_business(fake, order, country, vat_id, adoalany, eu_vat_id):
+    set_address(order, is_business=True, company="Chor GmbH", country=country, vat_id=vat_id)
+    request = request_for(order)
+    assert request.vevo.adoalany == adoalany and request.vevo.adoszam_eu == eu_vat_id and request.vevo.adoszam is None
+
+
+def test_incomplete_address_fails_visibly(fake, order):
+    set_address(order, zipcode="", street=" ")
+    assert sync(order) == invoicing.STUCK
+    assert "has no postcode, street address" in docs(order)[0].error
+    assert creates(fake) == []
+
+
+def test_payment_method_comes_from_the_payment(fake, order):
+    with scopes_disabled():
+        order.payments.update(provider="banktransfer")
+    assert request_for(order).fejlec.fizmod == "Átutalás"
+
+
+def test_unknown_payment_method_fails_visibly(fake, order):
+    with scopes_disabled():
+        order.payments.update(provider="manual")
+    assert sync(order) == invoicing.STUCK
+    assert "“manual” have no szamlazz.hu payment method" in docs(order)[0].error
+    assert creates(fake) == []
+
+
+def test_shop_pages_check_hungarian_tax_numbers(client, event):
+    event.live = True
+    event.save()
+    page = client.get("/csikszerda/popup/").content.decode()
+    assert "pretix_szamlazz2/hu-tax-number" in page
+
+
+def test_settings_page_warns_about_invoice_settings(client, admin, event):
+    client.login(email="admin@example.com", password="admin")
+    url = "/control/event/csikszerda/popup/szamlazz/settings/"
+    assert "must give their tax number" in client.get(url).content.decode()
+    for key, value in (("invoice_generate", "False"), ("invoice_address_asked", True),
+                       ("invoice_address_required", True), ("invoice_name_required", True),
+                       ("invoice_address_vatid", True), ("invoice_address_vatid_required_countries", ["HU"])):
+        event.settings.set(key, value)
+    assert "alert-warning" not in client.get(url).content.decode()
 
 
 def test_migrations_match_models():

@@ -69,7 +69,8 @@ buildPythonPackage rec {
       templates/pretix_szamlazz2/order_info.html \
       templates/pretix_szamlazz2/documents.html \
       templates/pretix_szamlazz2/_doc_state.html \
-      locale/hu/LC_MESSAGES/django.mo
+      locale/hu/LC_MESSAGES/django.mo \
+      static/pretix_szamlazz2/hu-tax-number.js
     do
       test -e "$out/${python.sitePackages}/pretix_szamlazz2/$f" || { echo "missing from the package: pretix_szamlazz2/$f"; exit 1; }
     done

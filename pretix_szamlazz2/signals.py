@@ -7,7 +7,9 @@ import logging
 
 from django.dispatch import receiver
 from django.template.loader import get_template
+from django.templatetags.static import static
 from django.urls import resolve, reverse
+from django.utils.html import format_html
 from django.utils.timezone import now
 from django.utils.translation import gettext_lazy as _
 from django_scopes import scopes_disabled
@@ -18,6 +20,7 @@ from pretix.base.signals import (
     order_canceled, order_changed, order_paid, order_reactivated, periodic_task,
 )
 from pretix.control.signals import nav_event, nav_event_settings, order_info
+from pretix.presale.signals import html_head
 
 from . import invoicing
 from .models import SzamlazzDocument, SzamlazzOrder
@@ -44,6 +47,12 @@ def szamlazz_order_updated(sender, order: Order, **kwargs):
 })
 class SzamlazzLogEntryType(OrderLogEntryType):
     pass
+
+
+@receiver(html_head, dispatch_uid="szamlazz_html_head")
+def szamlazz_html_head(sender, request, **kwargs):
+    # Checks Hungarian tax numbers in the invoice address form before it is sent.
+    return format_html('<script src="{}" async></script>', static("pretix_szamlazz2/hu-tax-number.js"))
 
 
 @receiver(order_info, dispatch_uid="szamlazz_order_info")

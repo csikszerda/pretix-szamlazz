@@ -267,3 +267,34 @@ msgstr ""
 "Csak szamlazz.hu tesztfiók kulcsával: éles fiók kulcsával a teszt "
 "rendelésekről valódi számla készülne. Kapcsold ki, mielőtt az esemény éles "
 "kulccsal élesbe megy."
+
+#: pretix_szamlazz2/views.py
+msgid ""
+"pretix also makes its own invoices. Set “Generate invoices” to no, so "
+"customers only get the szamlazz.hu invoice."
+msgstr ""
+"A pretix is készít saját számlát. A „Számlák létrehozása” beállítás legyen "
+"„nem”, hogy a vásárlók csak a szamlazz.hu számlát kapják meg."
+
+#: pretix_szamlazz2/views.py
+msgid ""
+"szamlazz.hu needs a postcode, city and street. Turn on “Ask for invoice "
+"address” and “Require invoice address”."
+msgstr ""
+"A szamlazz.hu-nak kell az irányítószám, a település és az utca. Kapcsold be "
+"a „Számlázási cím bekérése” és a „Számlázási cím megkövetelése” beállítást."
+
+#: pretix_szamlazz2/views.py
+msgid "Every invoice needs a name. Turn on “Require customer name”."
+msgstr ""
+"Minden számlán kell lennie névnek. Kapcsold be az „Ügyfél nevének "
+"megkövetelése” beállítást."
+
+#: pretix_szamlazz2/views.py
+msgid ""
+"Hungarian business customers must give their tax number. Turn on “Ask for "
+"VAT ID” and add Hungary to “Require VAT ID in”."
+msgstr ""
+"A magyar üzleti vásárlóknak meg kell adniuk az adószámukat. Kapcsold be az "
+"„Adószám bekérése” beállítást, és add hozzá Magyarországot az „Adószám "
+"megkövetelése az alábbi országokban” listához."

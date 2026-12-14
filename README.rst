@@ -47,11 +47,30 @@ Where to see it
 Configuration
 -------------
 
-* Enable the plugin for the event, and turn off pretix's own invoice generation.
+* Enable the plugin for the event.
 * Enter the event's Számla Agent key under event settings → Számlázz.hu. Until it is set, orders wait
   (the order page says so) and are invoiced once it is. Copying an event copies the key.
-* The invoice settings (e-invoice, payment method, email texts, reply-to address) are in
+* Test mode orders are only invoiced if "Invoice test mode orders" is on there; use that only with the
+  key of a szamlazz.hu test account.
+* pretix's invoice settings: generate invoices "no"; ask for and require the invoice address and the
+  customer name; ask for the VAT ID and require it in Hungary. The Számlázz.hu settings page warns
+  about any of these that aren't set.
+* The invoice settings (e-invoice, email texts, reply-to address, payment method names) are in
   ``pretix_szamlazz2/invoicing.py``.
+
+Buyers and tax numbers
+----------------------
+
+Private customers are invoiced as private persons. Business customers are invoiced to their company,
+with their tax status for szamlazz.hu (``adoalany``) taken from their country: Hungarian businesses
+with their tax number, EU businesses with their EU VAT number if they gave one, others without.
+
+Hungarian businesses enter their tax number (adószám, ``12345678-1-23``) in pretix's VAT ID field.
+pretix itself only accepts EU VAT numbers there and checks them with VIES, which rejects Hungarian tax
+numbers and businesses without an EU VAT number. Csíkszerda's pretix carries a patch that accepts
+Hungarian tax numbers for Hungary instead and checks them offline (check digit, VAT status digit,
+county code). The plugin runs the same check in the browser, so a typo shows up before the form is
+sent.
 
 Older orders and the original plugin
 ------------------------------------

@@ -4,6 +4,9 @@
 {% block title %}Számlázz.hu{% endblock %}
 {% block inside %}
     <h1>Számlázz.hu</h1>
+    {% for problem in setting_problems %}
+        <div class="alert alert-warning">{{ problem }}</div>
+    {% endfor %}
     <form action="" method="post" class="form-horizontal">
         {% csrf_token %}
         {% bootstrap_form_errors form %}

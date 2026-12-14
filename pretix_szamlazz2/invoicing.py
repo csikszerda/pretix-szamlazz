@@ -17,12 +17,14 @@ from textwrap import dedent
 from typing import Optional, Union
 
 from django.db import IntegrityError, transaction
+from django.utils import translation
 from django.utils.timezone import now
 from django_scopes import scopes_disabled
 from i18nfield.strings import LazyI18nString
 from xsdata.models.datatype import XmlDate
 
-from pretix.base.models import InvoiceAddress, Order
+from pretix.base.models import InvoiceAddress, Order, OrderPayment
+from pretix.base.models.tax import is_eu_country
 
 from . import szamlazz
 from .models import SzamlazzDocument as Doc, SzamlazzOrder
@@ -36,6 +38,19 @@ BUDAPEST = zoneinfo.ZoneInfo("Europe/Budapest")
 SENDING_GRACE = datetime.timedelta(minutes=5)
 
 REPLY_TO = "csikszerda.kozonsegszervezes@gmail.com"
+
+# szamlazz.hu payment method ("fizmod") for each pretix payment provider. Orders paid any other way
+# stop with an error instead of naming the wrong method on the invoice.
+PAYMENT_METHODS = {
+    "stripe": "Bankkártya",
+    "banktransfer": "Átutalás",
+}
+
+# Buyer's tax status ("adoalany") as szamlazz.hu reports it to NAV.
+ADOALANY_HUNGARIAN_TAX_NUMBER = 1
+ADOALANY_NONE = -1  # a private person
+ADOALANY_EU_BUSINESS = 6
+ADOALANY_NON_EU_BUSINESS = 7
 PAID_COMMENT = "A számla kiegyenlítése megtörtént, pénzügyi rendezést nem igényel."
 
 DONE = "done"  # nothing left to do
@@ -96,6 +111,11 @@ def hu(value) -> str:
 
 def invoice_lines(order: Order) -> list[dict]:
     """What an invoice for the order should contain, as plain data that can be stored and compared."""
+    with translation.override("hu"):
+        return _invoice_lines(order)
+
+
+def _invoice_lines(order: Order) -> list[dict]:
     lines = []
     for p in order.positions.select_related("item", "variation", "subevent").order_by("positionid"):
         ev = p.subevent or order.event
@@ -157,10 +177,76 @@ def xml_date(d: datetime.datetime) -> XmlDate:
     return XmlDate(year=d.year, month=d.month, day=d.day)
 
 
+def payment_method(order: Order) -> str:
+    providers = sorted(set(order.payments.filter(state=OrderPayment.PAYMENT_STATE_CONFIRMED)
+                           .exclude(provider="free").values_list("provider", flat=True)))
+    if not providers:
+        raise CannotInvoice("The order has no confirmed payment.")
+    if len(providers) > 1:
+        raise CannotInvoice(f"The order was paid in more than one way ({', '.join(providers)}), and an invoice "
+                            f"can only name one payment method.")
+    if providers[0] not in PAYMENT_METHODS:
+        raise CannotInvoice(f"Payments with “{providers[0]}” have no szamlazz.hu payment method yet. Add one to "
+                            f"PAYMENT_METHODS in pretix_szamlazz2/invoicing.py.")
+    return PAYMENT_METHODS[providers[0]]
+
+
+@dataclass
+class Buyer:
+    name: str
+    signer: Optional[str]  # the person, when buying for a company
+    tax_number: Optional[str]  # Hungarian, 12345678-1-23
+    eu_vat_id: Optional[str]
+    adoalany: int
+
+
+def buyer(address: InvoiceAddress) -> Buyer:
+    """Who the invoice is for, from pretix's invoice address form.
+
+    Businesses tick "business customer" and give a company name and, for Hungary, their tax number in
+    pretix's VAT ID field. Our pretix patch accepts Hungarian tax numbers there and checks them; pretix
+    itself would only accept an EU VAT number.
+    """
+    country = str(address.country or "")
+    if not address.is_business:
+        return Buyer(name=address.name, signer=None, tax_number=None, eu_vat_id=None, adoalany=ADOALANY_NONE)
+    name = address.company or address.name
+    signer = address.name if address.company else None
+    if country == "HU":
+        if not address.vat_id:
+            raise CannotInvoice("This Hungarian business customer gave no tax number. Add it to the order's invoice "
+                                "address (VAT ID field), then press “Check and update now”.")
+        if not address.vat_id_validated:
+            raise CannotInvoice(f"The tax number “{address.vat_id}” hasn't been checked. Use “Check VAT ID” on the "
+                                f"order page, then press “Check and update now”.")
+        return Buyer(name=name, signer=signer, tax_number=address.vat_id, eu_vat_id=None,
+                     adoalany=ADOALANY_HUNGARIAN_TAX_NUMBER)
+    if is_eu_country(country):
+        return Buyer(name=name, signer=signer, tax_number=None, eu_vat_id=address.vat_id or None,
+                     adoalany=ADOALANY_EU_BUSINESS)
+    return Buyer(name=name, signer=signer, tax_number=None, eu_vat_id=None, adoalany=ADOALANY_NON_EU_BUSINESS)
+
+
+def check_address(address: InvoiceAddress, name: str):
+    missing = [what for what, value in (("name", name), ("postcode", address.zipcode), ("city", address.city),
+                                        ("street address", address.street)) if not (value or "").strip()]
+    if missing:
+        raise CannotInvoice(f"The invoice address has no {', '.join(missing)}, which szamlazz.hu requires. Add it to "
+                            f"the order's invoice address, then press “Check and update now”.")
+
+
 def invoice_request(order: Order, doc: Doc) -> L.SzamlaLetrehozas:
+    # Country names and the like in Hungarian, like the rest of the invoice.
+    with translation.override("hu"):
+        return _invoice_request(order, doc)
+
+
+def _invoice_request(order: Order, doc: Doc) -> L.SzamlaLetrehozas:
     address = InvoiceAddress.objects.filter(order=order).first()
     if address is None:
         raise CannotInvoice("The order has no invoice address.")
+    who = buyer(address)
+    check_address(address, who.name)
     if doc.lines is None:
         raise CannotInvoice("The invoice has no lines.")  # only imported invoices have none, and they're never sent
     lines = doc.lines
@@ -195,7 +281,7 @@ def invoice_request(order: Order, doc: Doc) -> L.SzamlaLetrehozas:
         fejlec=L.Fejlec(
             teljesites_datum=today,
             fizetesi_hatarido_datum=today,
-            fizmod="Bankkártya",
+            fizmod=payment_method(order),
             penznem="HUF",
             szamla_nyelve=L.SzamlaNyelve.HU,
             fizetve=True,
@@ -208,14 +294,15 @@ def invoice_request(order: Order, doc: Doc) -> L.SzamlaLetrehozas:
             email_replyto=REPLY_TO,
         ),
         vevo=L.Vevo(
-            nev=address.company or address.name,
-            alairo_neve=address.name if address.company else None,
+            nev=who.name,
+            alairo_neve=who.signer,
             irsz=address.zipcode,
             telepules=address.city,
             cim=address.street,
             email=order.email,
-            adoszam=address.custom_field if address.company else None,
-            adoszam_eu=address.vat_id if address.company else None,
+            adoalany=who.adoalany,
+            adoszam=who.tax_number,
+            adoszam_eu=who.eu_vat_id,
             # CountryField returns a Country object; pyrefly takes it for a str.
             orszag=address.country.name if address.country else None,  # pyrefly: ignore[missing-attribute]
             telefonszam=str(order.phone) if order.phone else None,

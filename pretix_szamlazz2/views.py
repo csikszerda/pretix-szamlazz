@@ -92,6 +92,24 @@ class SyncView(EventPermissionRequiredMixin, View):
             "organizer": request.organizer.slug, "event": request.event.slug, "code": order.code}))
 
 
+def setting_problems(event) -> list:
+    """pretix invoice settings that don't fit invoicing through szamlazz.hu, named as in pretix's invoice settings."""
+    s = event.settings
+    problems = []
+    if s.invoice_generate != "False":
+        problems.append(_("pretix also makes its own invoices. Set “Generate invoices” to no, so customers only get "
+                          "the szamlazz.hu invoice."))
+    if not (s.invoice_address_asked and s.invoice_address_required):
+        problems.append(_("szamlazz.hu needs a postcode, city and street. Turn on “Ask for invoice address” and "
+                          "“Require invoice address”."))
+    if not s.invoice_name_required:
+        problems.append(_("Every invoice needs a name. Turn on “Require customer name”."))
+    if not s.invoice_address_vatid or "HU" not in (s.invoice_address_vatid_required_countries or []):
+        problems.append(_("Hungarian business customers must give their tax number. Turn on “Ask for VAT ID” and "
+                          "add Hungary to “Require VAT ID in”."))
+    return problems
+
+
 class AgentKeyForm(SettingsForm):
     szamlazz2_agent_key = SecretKeySettingsField(
         label=_("Számla Agent key"),
@@ -113,6 +131,11 @@ class SettingsView(EventSettingsViewMixin, EventSettingsFormView):
     form_class = AgentKeyForm
     template_name = "pretix_szamlazz2/settings.html"
     permission = "event.settings.general:write"
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["setting_problems"] = setting_problems(self.request.event)
+        return ctx
 
     def get_success_url(self) -> str:
         return reverse("plugins:pretix_szamlazz2:settings", kwargs={

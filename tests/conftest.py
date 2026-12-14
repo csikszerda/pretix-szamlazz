@@ -9,7 +9,7 @@ from django.utils.timezone import now
 from django_scopes import scopes_disabled
 
 from pretix.base.models import (
-    Event, InvoiceAddress, Item, Order, OrderPosition, Organizer, Team, User,
+    Event, InvoiceAddress, Item, Order, OrderPayment, OrderPosition, Organizer, Team, User,
 )
 
 NS_CREATE = "{http://www.szamlazz.hu/xmlszamla}"
@@ -176,6 +176,9 @@ def make_order(event, item, prices=(Decimal("3000"),), status=Order.STATUS_PAID,
         )
         for i, price in enumerate(prices, start=1):
             OrderPosition.objects.create(order=order, item=item, price=price, positionid=i)
+        if status == Order.STATUS_PAID and order.total > 0:
+            OrderPayment.objects.create(order=order, amount=order.total, provider="stripe",
+                                        state=OrderPayment.PAYMENT_STATE_CONFIRMED)
         InvoiceAddress.objects.create(order=order, name_parts={"_scheme": "full", "full_name": "Kiss Anna"},
                                       street="Fő utca 1.", zipcode="1011", city="Budapest", country="HU")
         return order
