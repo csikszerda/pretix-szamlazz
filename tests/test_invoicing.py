@@ -544,13 +544,6 @@ def test_unknown_payment_method_fails_visibly(fake, order):
     assert creates(fake) == []
 
 
-def test_shop_pages_check_hungarian_tax_numbers(client, event):
-    event.live = True
-    event.save()
-    page = client.get("/csikszerda/popup/").content.decode()
-    assert "pretix_szamlazz2/hu-tax-number" in page
-
-
 def test_settings_page_warns_about_invoice_settings(client, admin, event):
     client.login(email="admin@example.com", password="admin")
     url = "/control/event/csikszerda/popup/szamlazz/settings/"

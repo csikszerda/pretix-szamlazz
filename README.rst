@@ -69,8 +69,8 @@ Hungarian businesses enter their tax number (adószám, ``12345678-1-23``) in pr
 pretix itself only accepts EU VAT numbers there and checks them with VIES, which rejects Hungarian tax
 numbers and businesses without an EU VAT number. Csíkszerda's pretix carries a patch that accepts
 Hungarian tax numbers for Hungary instead and checks them offline (check digit, VAT status digit,
-county code). The plugin runs the same check in the browser, so a typo shows up before the form is
-sent.
+county code). Like pretix's other checks, it runs when the form is sent and shows the error next to
+the field.
 
 Older orders and the original plugin
 ------------------------------------
